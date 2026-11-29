@@ -1,7 +1,7 @@
 {
   "name": "data-collector",
   "private": true,
-  "version": "0.4.120",
+  "version": "0.4.121",
   "type": "module",
   "workspaces": [
     "packages/*"

@@ -28,11 +28,17 @@ export const catalog = async (module: SitePage['module']) => leaves((JSON.parse(
 const plain = (markdown: string) => markdown.replace(/<[^>]+>/gu, ' ').replace(/[#>*`|]/gu, ' ').replace(/[ \t]+/gu, ' ').replace(/\n{2,}/gu, '\n').trim();
 
 /** Best knowledge page for the post: label phrases that literally appear in it; the roadmap answers route questions. */
+// 2026-11-29: "Agent" alone sent a resume question to a multi-agent page, so the model declined every link.
+const GENERIC = /^(agent|ai|llm|大模型|智能体|专题|设计|原理|实践|实战|基础|应用|开发|核心|模式|系统|项目|面试)$/iu;
+const RESUME_INTENT = /简历/u, PROJECT_INTENT = /做(什么|啥|哪些)项目|项目.{0,8}(推荐|怎么做|怎么选|没亮点|太玩具)/u;
 export function pickPage(pages: SitePage[], text: string): SitePage | undefined {
-  const lower = text.toLowerCase();
+  const lower = text.toLowerCase(), head = text.slice(0, 120), byKey = (key: string) => pages.find(page => page.key === key);
+  // What the author asks for decides first: a resume or project question is answered by the career pages.
+  if (RESUME_INTENT.test(head)) return byKey(INTERVIEW_KEY);
+  if (PROJECT_INTENT.test(head)) return byKey('agent-project-portfolio') ?? byKey(INTERVIEW_KEY);
   let best: { page: SitePage; score: number } | undefined;
   for (const page of pages) {
-    const score = page.label.split(/[、，,：:（）()\s与和及的]+/u).filter(part => part.length >= 2 && lower.includes(part.toLowerCase())).reduce((sum, part) => sum + part.length, 0);
+    const score = page.label.split(/[、，,：:（）()\s与和及的]+/u).filter(part => part.length >= 2 && !GENERIC.test(part) && lower.includes(part.toLowerCase())).reduce((sum, part) => sum + part.length, 0);
     if (score > (best?.score ?? 0)) best = { page, score };
   }
   if (best && best.score >= 3) return best.page;

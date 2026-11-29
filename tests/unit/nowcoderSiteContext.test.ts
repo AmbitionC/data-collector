@@ -5,6 +5,7 @@ const pages: SitePage[] = [
   { module: 'knowledge', key: 'agent-learning-roadmap', label: '从零到 Agent 工程师的学习路线', filePath: 'agent' },
   { module: 'knowledge', key: 'rag-evaluation', label: 'RAG 评测：检索与生成分开度量', filePath: 'llm/rag' },
   { module: 'knowledge', key: 'agent-resume-interview', label: 'AI / Agent 岗位简历与面试', filePath: 'agent' },
+  { module: 'knowledge', key: 'frontier-multi-agent-skill', label: '多 Agent 与 Skill 专题：子 Agent 往回收、Skill 路由成瓶颈', filePath: 'frontier' },
   { module: 'knowledge', key: 'llm-token-context', label: 'Token、Context Window 与 KV Cache', filePath: 'llm/basics' },
 ];
 describe('lead grounding', () => {
@@ -16,6 +17,10 @@ describe('lead grounding', () => {
     expect(pickPage(pages, 'Java 后端想转大模型，求一个学习路线')?.key).toBe('agent-learning-roadmap');
     expect(pickPage(pages, '秋招面试怎么准备')?.key).toBe('agent-resume-interview');
     expect(pickPage(pages, '今天好累')).toBeUndefined();
+  });
+  it('answers a resume question with the resume guide, not a page that only shares the word Agent', () => {
+    expect(pickPage(pages, '求大佬帮看agent简历\n两个 Agent 项目，帮忙看看')?.key).toBe('agent-resume-interview');
+    expect(pickPage(pages, '多 Agent 协作里 Skill 路由怎么做')?.key).toBe('frontier-multi-agent-skill');
   });
   it('states only counted numbers for terms the post mentions', () => {
     const stats = countTerms(['RAG 和 Redis', 'RAG 幂等', 'Kafka']);
