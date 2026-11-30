@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { COMMENT_POLICY, LEAD_POLICY, isHelpTitle, draftRejection, initialState, leadBudgetClosed, leadIneligibility, leadRejection, nextWindowOpen, packetSkipReason, similarity, tick, type AutopilotDeps, type AutopilotState, type Draft, type Packet } from '../../packages/bridge/src/operations/autopilot.js';
+import { casual, COMMENT_POLICY, LEAD_POLICY, isHelpTitle, draftRejection, initialState, leadBudgetClosed, leadIneligibility, leadRejection, nextWindowOpen, packetSkipReason, similarity, tick, type AutopilotDeps, type AutopilotState, type Draft, type Packet } from '../../packages/bridge/src/operations/autopilot.js';
 
 const NOW = Date.parse('2026-11-07T04:00:00.000Z'); // 12:00 Shanghai
 const packet = (over: Partial<Packet> = {}): Packet => ({ id: 'ops-aaaaaaaaaaaa', sourceId: 'aaaaaaaaaaaa', canonicalUrl: 'https://www.nowcoder.com/discuss/1', sourceConflict: false, anchorOptions: ['RAG 怎么评测'],
@@ -257,6 +257,11 @@ describe('need-gated lead experiment', () => {
     const state = seeded(30); state.nextKind = 'lead';
     await run(state, h.deps);
     expect(JSON.stringify(h.started.find(s => s.request.kind === 'prepare')!.request)).toContain('dddddddddddd');
+  });
+  it('drops full stops like a person typing', () => {
+    expect(casual('检索和生成分开打分。先看召回。')).toBe('检索和生成分开打分，先看召回');
+    expect(casual('这题我整理的 agent-journey.cn 里有，翻翻别人怎么答的。')).toBe('这题我整理的 agent-journey.cn 里有，翻翻别人怎么答的');
+    expect(casual('真不容易😂')).toBe('真不容易😂');
   });
   it('puts help-seeking posts first', () => {
     expect(isHelpTitle('Java后端开发如何转AI应用开发，求建议')).toBe(true);

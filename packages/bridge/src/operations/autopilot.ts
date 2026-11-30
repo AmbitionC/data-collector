@@ -213,6 +213,7 @@ export const DRAFT_RULES = `你为牛客帖子写一条评论。用户消息里�
 - 不写亲身经历（面过、实习过、拿过 offer），不写你没法确认的事实，不推断录用结果或挂面原因。
 - 不提任何产品、网站、域名、资料、主页、私信，不加引流尾句。
 - 楼主已有后续时按最新状态说话。
+- 像真人随手打字，不用句号结尾。
 输出：primary 是主回复，alternative 换一个切入点；anchorIndex 是最贴近回复内容的「原文锚点」序号；notes 用一句话写回复理由。`;
 
 export function buildPrompt(packet: Packet, recent: RecentComment[], withLead = false, site?: SiteContext, hot = false): string {
@@ -223,6 +224,9 @@ export function buildPrompt(packet: Packet, recent: RecentComment[], withLead = 
   const mustReply = hot ? '\n这是今天全站热榜的帖子，必须回一句，decision 不能是 skip：接楼主的问题、情绪或某个具体细节，一句话就行；帖子有配图看不到时只就文字说。' : '';
   return `${DRAFT_RULES}${mustReply}${withLead && site ? LEAD_RULES : '\n输出里的 lead 一律为空串。'}${grounding}\n\n<title>${packet.currentPost.title}</title>\n<post>${packet.currentPost.body.slice(0, 6000)}</post>\n<comments>\n${comments}\n</comments>\n<anchors>\n${anchors}\n</anchors>\n<recent_own_comments_do_not_repeat_style>\n${own}\n</recent_own_comments_do_not_repeat_style>`;
 }
+
+/** 2026-11-30 user: people rarely end a comment with a full stop. Inner stops become commas, the last one goes. */
+export const casual = (text: string) => text.trim().replace(/[。．]+$/u, '').replace(/。(?=\S)/gu, '，').replace(/。/gu, '');
 
 class TechnicalFailure extends Error {}
 
@@ -374,7 +378,7 @@ export async function tick(state: AutopilotState, deps: AutopilotDeps, options: 
         : leadRejected ? { status: `rejected:${leadRejected}`, text: leadText }
         : { status: leadMode === 'live' && live ? 'live' : 'shadow', text: leadText };
       const sendLead = lead.status === 'live';
-      const texts = sendLead ? { primary: leadText, alternative: draft.primary } : { primary: draft.primary, alternative: draft.alternative };
+      const texts = sendLead ? { primary: casual(leadText), alternative: casual(draft.primary) } : { primary: casual(draft.primary), alternative: casual(draft.alternative) };
       const item = { key: `${mode}-c-${stamp}-${candidate.sourceId}`, draft: { ...packet.draftEnvelope, drafts: { ...texts, tone: 'contextual', anchor: packet.anchorOptions[draft.anchorIndex]!, notes: `${sendLead ? '[lead] ' : ''}${draft.notes}`.slice(0, 900) } } };
       if (!live) { state.failures = 0; state.candidates.shift(); return finish({ outcome: 'dry_run_draft', url: packet.canonicalUrl, title: packet.currentPost.title, draft: item.draft.drafts, lead, usage, skipped }, null); }
 
