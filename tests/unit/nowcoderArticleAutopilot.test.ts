@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { articleRejection, articleTick, dataRejection, currentSlot, initialArticleState, pickSources, type ArticleDeps, type GeneratedArticle, type Leaf } from '../../packages/bridge/src/articles/autopilot.js';
 
 const AM = Date.parse('2026-11-07T02:40:00.000Z'); // 10:40 Shanghai
-const body = `今晚按这场做一轮模拟，下面是我的备考题单。\n\n1. 队列不一致怎么定位？\n\n${'先画时间线，再看消息和状态。'.repeat(30)}`;
+const body = `今晚拿这场的题自己模拟练习一遍，下面是我挑的几题。\n\n1. 队列不一致怎么定位？\n\n${'先画时间线，再看消息和状态。'.repeat(30)}`;
 const article: GeneratedArticle = { decision: 'write', title: '腾讯 后台开发二面', body, notes: '' };
 const leaf: Leaf = { key: 'k', company: 'Tencent', label: 'l', url: 'https://x/k.md', updatedAt: '2026-11-01' };
 function harness(publication: Record<string, unknown> = { state: 'published', evidence: 'observed' }) {
@@ -83,7 +83,9 @@ describe('article autopilot', () => {
     expect(pickSources([leaf, { ...leaf, company: 'Meituan', url: 'm' }], [], 'Bytedance')[0]?.company).toBe('Meituan');
     expect(articleRejection(article, 'Tencent')).toBeUndefined();
     expect(articleRejection({ ...article, title: '腾讯 二面｜整理版' }, 'Tencent')).toBe('title');
-    expect(articleRejection({ ...article, body: body.replace('备考题单', '题目') }, 'Tencent')).toBe('missing-practice-context');
+    expect(articleRejection({ ...article, body: body.replace('今晚拿这场的题自己模拟练习一遍', '这场面试题如下') }, 'Tencent')).toBe('missing-practice-context');
+    expect(articleRejection({ ...article, body: body.replace('下面是', '今天热榜上看到，下面是') }, 'Tencent')).toBe('mentions-hot-list');
+    expect(articleRejection({ ...article, body: `${body}\n\n这里我卡了` }, 'Tencent')).toBe('stock-phrase');
     expect(articleRejection({ ...article, body: `${body}\n\n面试官问我这题` }, 'Tencent')).toBe('invented-experience');
     expect(articleRejection({ ...article, body: `${body}\n\nhttps://a.cn` }, 'Tencent')).toBe('promotion');
     for (const head of ['第1题：', '第一题，', '1）', '一、']) expect(articleRejection({ ...article, body: body.replace('1. ', head) }, 'Tencent')).toBeUndefined();

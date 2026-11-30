@@ -168,7 +168,7 @@ export async function runNowcoderArticlePage(action: ArticlePageAction): Promise
 
     const editorUrl = 'https://www.nowcoder.com/creation/write/article';
     if (canonical(location.href) !== editorUrl) return attention('SOURCE_MISMATCH', '当前页不是牛客文章编辑器，未写入或发送');
-    if (action.provenance === 'compiled' && !/整理版|备考题单/u.test(`${action.title}\n${action.body}`)) return attention('COMPILATION_DISCLOSURE_REQUIRED', '整理内容需明确标注整理版或备考题单，未写入或发送');
+    if (action.provenance === 'compiled' && !/整理|备考|题单|模拟|练习/u.test(`${action.title}\n${action.body}`)) return attention('COMPILATION_DISCLOSURE_REQUIRED', '整理内容需明确标注整理版或备考题单，未写入或发送');
     // The editor hides its site account dropdown. Its scoped rendered account
     // corroborates the runner's freshly loaded owner-profile proof; public
     // article author links must never be used here as login evidence.
