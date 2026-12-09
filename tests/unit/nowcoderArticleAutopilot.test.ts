@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { articleRejection, articleTick, dataRejection, currentSlot, initialArticleState, pickSources, type ArticleDeps, type GeneratedArticle, type Leaf } from '../../packages/bridge/src/articles/autopilot.js';
+import { articleRejection, articleTick, dataRejection, currentSlot, extractQuestions, initialArticleState, nextForm, pickSources, remember, repetition, type ArticleDeps, type GeneratedArticle, type Leaf } from '../../packages/bridge/src/articles/autopilot.js';
 
 const AM = Date.parse('2026-11-07T02:40:00.000Z'); // 10:40 Shanghai
 const body = `今晚拿这场的题自己模拟练习一遍，下面是我挑的几题。\n\n1. 队列不一致怎么定位？\n\n${'先画时间线，再看消息和状态。'.repeat(30)}`;
@@ -111,5 +111,50 @@ describe('data posts', () => {
     expect((await run(initialArticleState(), deps)).outcome).toBe('published');
     expect(prompts[0]).toContain('<stats>');
     expect(calls.find(([p, m]) => p === '' && m === 'POST')).toBeTruthy();
+  });
+});
+
+describe('anti-template (2026-12-09 owner: posts all looked the same)', () => {
+  const post = (title: string, body: string): GeneratedArticle => ({ decision: 'write', title, body, notes: '' });
+  it('rejects a post that reuses a recent opening or closing, ignoring the title', () => {
+    const state = initialArticleState();
+    remember(state, 'data', post('反问能问项目有没有人用吗', '面 AI 应用岗，直接问这个 Agent 现在有人用吗\n\n中间\n\n最近在面的朋友，你们会问到这一步吗？'));
+    expect(repetition(post('别的', '面 AI 应用岗，直接问这个 Agent 有没有在跑\n\n中间\n\n收尾不一样的一句话'), state.recent!)).toBe('repeated-opening');
+    expect(repetition(post('别的', '完全不同的开头一句\n\n中间\n\n最近在面的朋友，你们会问到这一步吗'), state.recent!)).toBe('repeated-closing');
+    expect(repetition(post('别的', '完全不同的开头一句\n\n中间\n\n评论区说说你们怎么选'), state.recent!)).toBeUndefined();
+    remember(state, 'interview', post('字节飞书AI应用工程师一面', '字节飞书AI应用工程师一面的题我练了一遍\n\n1. 题\n\n结尾甲'));
+    expect(repetition(post('字节飞书AI应用工程师一面', '字节飞书AI应用工程师一面跨度很大\n\n1. 题\n\n结尾乙'), state.recent!)).toBeUndefined();
+  });
+  it('bans the fixed site sentence and identity line, and alternates the morning link', async () => {
+    expect(articleRejection({ ...article, body: `${body}\n\n这场面试的完整题目和解析在我自己维护的 agent-journey.cn` }, 'Tencent')).toBe('stock-phrase');
+    expect(articleRejection({ ...article, body: `${body}\n\n我在 agent-journey.cn 把这题拆了` }, 'Tencent', { domain: false })).toBe('domain-present');
+    const prompts: string[] = [], { deps } = harness(); deps.generate = async prompt => { prompts.push(prompt); return { value: { ...article, body: `${body}\n\n我在 agent-journey.cn 把这题拆了` } }; };
+    const state = initialArticleState(); remember(state, 'interview', { ...article, body: `${body}\n\nagent-journey.cn` });
+    expect((await run(state, deps)).outcome).toBe('no_article');
+    expect(prompts[0]).toContain('这一篇不提任何网站');
+    expect(prompts[1]).toContain('<style_guide>');
+  });
+  it('rotates evening forms and needs real questions for the substance forms', () => {
+    expect([nextForm(undefined), nextForm('list'), nextForm('view'), nextForm('ask')]).toEqual(['list', 'view', 'ask', 'list']);
+    const bundle = { lines: [], numbers: new Set<string>() };
+    expect(dataRejection(post('最近 Agent 面经里追问最狠的几道', `开头一句\n\n1. 题一\n\n2. 题二\n\n${'说明。'.repeat(200)}`), bundle, { form: 'list' })).toBe('layout');
+    expect(dataRejection(post('大家怎么选', `我维护面经站，看了不少真实面经。\n\n${'选项。'.repeat(40)}`), bundle, { form: 'ask' })).toBe('stock-phrase');
+  });
+  it('reads questions from a site interview', () => {
+    const md = '### 字节飞书 AI 应用一面：Runtime\n\n<details><summary>（1）1～N 选 K 个数，复杂度是多少？</summary></details>\n<details data-knowledge-key="x"><summary>（2）为什么不直接用 Claude Code？</summary></details>';
+    expect(extractQuestions(md)).toEqual({ title: '字节飞书 AI 应用一面：Runtime', questions: ['1～N 选 K 个数，复杂度是多少？', '为什么不直接用 Claude Code？'] });
+  });
+});
+
+describe('seeding recent posts', () => {
+  it('rebuilds recent from sent articles and starts the evening rotation at the list form', async () => {
+    const { mkdtemp, writeFile } = await import('node:fs/promises'), { tmpdir } = await import('node:os'), { join } = await import('node:path');
+    const { seedRecent } = await import('../../packages/bridge/src/articles/autopilot.js');
+    const dir = await mkdtemp(join(tmpdir(), 'seed-'));
+    await writeFile(join(dir, 'article-a.json'), JSON.stringify({ status: 'published', createdAt: '2026-12-08T10:00:00Z', title: '找实习还要不要挑方向', body: '想做 Agent\n\n正在找实习的，你们现在还坚持方向吗', provenance: 'personal' }));
+    await writeFile(join(dir, 'article-b.json'), JSON.stringify({ status: 'draft', createdAt: '2026-12-08T11:00:00Z', title: 'x', body: 'y', provenance: 'personal' }));
+    const state = initialArticleState(); await seedRecent(state, dir);
+    expect(state.recent?.map(p => [p.kind, p.title])).toEqual([['data', '找实习还要不要挑方向']]);
+    expect(nextForm(state.dataForms?.at(-1))).toBe('list');
   });
 });
