@@ -389,3 +389,30 @@ export async function pendingIds(root: string, deliveryBatchId?: string): Promis
       || (deliveryBatchId !== undefined && entry.deliveryBatchId === deliveryBatchId))
     .map(entry => entry.id);
 }
+
+/**
+ * 补推成功后，把「已提交但推送失败」的条目改记为已送达。
+ *
+ * 只在这个去向的仓库**没有任何未推提交**之后调用：那时本机提交过的内容都已在远端，
+ * 这些条目确实送到了。不重新写收件箱目录——云端可能已经归档出队，重写会把它们放回收件箱。
+ */
+export async function markPushedEntries(
+  root: string,
+  sinkId: string,
+  now: () => string = () => new Date().toISOString(),
+): Promise<string[]> {
+  return withCatalogTransaction(root, async () => {
+    const latest = await readCatalog(root);
+    const marked: string[] = [];
+    for (const entry of latest) {
+      const sync = entry.sync;
+      if (!sync || sync.target !== sinkId || !sync.pushFailed || sync.committed !== true) continue;
+      entry.sync = { state: 'synced', target: sinkId, at: now(), committed: true, pushed: true };
+      marked.push(entry.id);
+    }
+    if (marked.length > 0) {
+      await atomicWriteText(root, catalogPathOf(root), `${JSON.stringify(latest, null, 2)}\n`);
+    }
+    return marked;
+  });
+}

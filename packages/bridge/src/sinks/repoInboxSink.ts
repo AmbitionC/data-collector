@@ -3,7 +3,7 @@ import { mkdir, open, readdir, rename, unlink } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { descriptorFor, stableContentId } from '@data-collector/shared';
-import { MISSING_GIT_PREFIX, runGit, type GitRunResult } from '../git.js';
+import { GIT_TIMEOUT_PREFIX, MISSING_GIT_PREFIX, runGit, type GitRunResult } from '../git.js';
 import type { OrganizedDocument } from '../organize/index.js';
 import { downloadAssets, type ResolveAddresses } from '../library/assets.js';
 import { renderMarkdown } from '../library/markdown.js';
@@ -38,6 +38,31 @@ export interface RepoInboxSinkOptions {
   resolveAddresses?: ResolveAddresses;
   /** 可注入的 git 执行器（测试用）。 */
   runGit?: (repoPath: string, args: string[]) => Promise<GitRunResult>;
+  /**
+   * 推送失败后的重试间隔（毫秒）。数组长度＝额外重试次数。默认 10 秒、30 秒各再试一次。
+   * 连 GitHub 的网络时好时坏是常态（2026-08~12 同步记录里推送失败上百次），一次失败就放弃不行。
+   */
+  pushRetryDelaysMs?: readonly number[];
+  /** 可注入的等待（测试用）。 */
+  sleep?: (ms: number) => Promise<void>;
+}
+
+/** 推送一次的结果：ok，或失败原因（已翻成人话）。 */
+export interface PushOutcome {
+  ok: boolean;
+  warning?: string;
+  /** 撞上真冲突（rebase 解不开）——重试无用，要人处理。 */
+  conflict?: boolean;
+  /** 网络类失败（超时、连不上），值得过一会儿再试；权限、配置类问题重试也没用。 */
+  transient?: boolean;
+}
+
+const defaultSleep = (ms: number) => new Promise<void>(resolveSleep => { setTimeout(resolveSleep, ms).unref?.(); });
+
+function looksTransient(stderr: string): boolean {
+  return stderr.startsWith(GIT_TIMEOUT_PREFIX)
+    || stderr.trim() === ''
+    || /unable to access|Could not resolve host|Failed to connect|Connection (reset|refused|timed out)|Operation timed out|early EOF|RPC failed|HTTP\/2|SSL|TLS|proxy|remote end hung up|cannot lock ref|unable to update local ref|Received HTTP code 5/i.test(stderr);
 }
 
 function expandPath(value: string): string {
@@ -96,6 +121,10 @@ export class RepoInboxSink implements ContentSink {
   private readonly fetcher: typeof fetch;
   private readonly resolveAddresses: ResolveAddresses | undefined;
   private readonly runGit: (repoPath: string, args: string[]) => Promise<GitRunResult>;
+  private readonly pushRetryDelaysMs: readonly number[];
+  private readonly sleep: (ms: number) => Promise<void>;
+  /** 最近一次推送（重试完）仍失败的时刻。网络断着时后面几条不再各等一轮重试，交给补推巡检。 */
+  private lastPushFailureAt: number | undefined;
   private saveQueue: Promise<void> = Promise.resolve();
 
   constructor(options: RepoInboxSinkOptions) {
@@ -109,6 +138,89 @@ export class RepoInboxSink implements ContentSink {
     this.fetcher = options.fetch ?? fetch;
     this.resolveAddresses = options.resolveAddresses;
     this.runGit = options.runGit ?? defaultRunGit;
+    this.pushRetryDelaysMs = options.pushRetryDelaysMs ?? [10_000, 30_000];
+    this.sleep = options.sleep ?? defaultSleep;
+  }
+
+  /** 是否配置了推送（只本地提交的去向不需要补推）。 */
+  get pushes(): boolean {
+    return this.commit && this.push;
+  }
+
+  /**
+   * 本机仓库里有几个提交还没上远端（按本机记下的远端位置算，不联网）。
+   * 查不出来（没有上游、不是仓库）返回 0——那种情况推了也没用，交给同步时的报错说清。
+   */
+  async unpushedCount(): Promise<number> {
+    const result = await this.runGit(this.repoRoot, ['rev-list', '--count', '@{u}..HEAD']);
+    if (result.code !== 0) return 0;
+    const count = Number.parseInt((result.stdout ?? '').trim(), 10);
+    return Number.isFinite(count) ? count : 0;
+  }
+
+  /**
+   * 把本机仓库里还没推上去的提交推到远端：失败自动重试，远端领先就先 rebase。
+   * 与保存共用一个队列，避免和正在进行的提交 / 推送交错。
+   */
+  async pushPending(): Promise<PushOutcome> {
+    const result = this.saveQueue.then(() => this.pushWithRetry());
+    this.saveQueue = result.then(() => undefined, () => undefined);
+    return result;
+  }
+
+  private async pushWithRetry(quickIfRecentlyFailed = false): Promise<PushOutcome> {
+    let last: PushOutcome = { ok: false };
+    const recentlyFailed = quickIfRecentlyFailed
+      && this.lastPushFailureAt !== undefined
+      && Date.now() - this.lastPushFailureAt < 5 * 60_000;
+    const retries = recentlyFailed ? 0 : this.pushRetryDelaysMs.length;
+    for (let attempt = 0; attempt <= retries; attempt += 1) {
+      if (attempt > 0) await this.sleep(this.pushRetryDelaysMs[attempt - 1]!);
+      last = await this.pushOnce();
+      if (last.ok) {
+        this.lastPushFailureAt = undefined;
+        return last;
+      }
+      if (!last.transient) break;
+    }
+    this.lastPushFailureAt = Date.now();
+    return last;
+  }
+
+  private async pushOnce(): Promise<PushOutcome> {
+    const prefix: string[] = [];
+    const push = await this.runGit(this.repoRoot, [...prefix, 'push']);
+    if (push.code === 0) return { ok: true };
+    /*
+     * 远端领先是这个链路的**常态**，不是异常：云端 Agent 归档完收件箱就把远端推前了，
+     * 本机仓库随即落后，下一次同步必然撞上 non-fast-forward。自己 rebase 一次再推。
+     * 出了岔子一定要把仓库还原：rebase 失败就 --abort，绝不把仓库留在中间态。
+     */
+    if (/non-fast-forward|rejected|fetch first|behind/i.test(push.stderr)) {
+      const rebase = await this.runGit(this.repoRoot, [...prefix, 'pull', '--rebase']);
+      if (rebase.code !== 0) {
+        await this.runGit(this.repoRoot, ['rebase', '--abort']);
+        const raw = `${rebase.stderr || rebase.stdout || ''}`;
+        if (looksTransient(raw)) {
+          return { ok: false, transient: true, warning: explainGitFailure('git pull --rebase', raw) };
+        }
+        return {
+          ok: false,
+          conflict: true,
+          warning: `远端有本机没有的提交，自动 rebase 没能完成（已还原，仓库没有停在中间态）：`
+            + `${raw.trim().split('\n')[0] ?? ''}。`
+            + '请在仓库里手动 `git pull --rebase` 处理完冲突，再回来点一次同步。',
+        };
+      }
+      const retry = await this.runGit(this.repoRoot, [...prefix, 'push']);
+      if (retry.code === 0) return { ok: true };
+      return {
+        ok: false,
+        transient: looksTransient(retry.stderr) || /non-fast-forward|rejected|fetch first/i.test(retry.stderr),
+        warning: explainGitFailure('git push', retry.stderr),
+      };
+    }
+    return { ok: false, transient: looksTransient(push.stderr), warning: explainGitFailure('git push', push.stderr) };
   }
 
   /**
@@ -277,47 +389,17 @@ export class RepoInboxSink implements ContentSink {
       }
       const committed = commit.code === 0;
       if (!this.push) return { committed, pushed: false };
-      const push = await this.runGit(this.repoRoot, ['push']);
       // **推不上去就算失败。** 用户的 Agent 是从 GitHub 读收件箱的，
       // 只提交到本机仓库等于没送到——他真的在 Agent 里问「处理收件箱」，
       // 得到的是「没有新的」，而侧栏那边二十条全绿。
-      // pushFailed 与 pushed 分开：pushed:false 也可能只是没配置要推。
-      if (push.code === 0) return { committed, pushed: true };
-      /*
-       * 远端领先是这个链路的**常态**，不是异常：云端 Agent 归档完收件箱就把远端推前了，
-       * 本机仓库随即落后，下一次同步必然撞上 non-fast-forward。
-       * 要求用户每次采集前先手动 pull 一次太蠢，这里自己 rebase 一次再推。
-       *
-       * 出了岔子一定要把仓库还原：rebase 失败就 --abort，绝不把用户的仓库
-       * 留在 rebase 中间态（那会让他下一步干什么都报错）。
-       */
-      if (/non-fast-forward|rejected|fetch first|behind/i.test(push.stderr)) {
-        const rebase = await this.runGit(this.repoRoot, ['pull', '--rebase']);
-        if (rebase.code === 0) {
-          const retry = await this.runGit(this.repoRoot, ['push']);
-          if (retry.code === 0) return { committed, pushed: true };
-          return {
-            committed,
-            pushed: false,
-            pushFailed: true,
-            warning: explainGitFailure('git push', retry.stderr),
-          };
-        }
-        await this.runGit(this.repoRoot, ['rebase', '--abort']);
-        return {
-          committed,
-          pushed: false,
-          pushFailed: true,
-          warning: `远端有本机没有的提交，自动 rebase 没能完成（已还原，仓库没有停在中间态）：`
-            + `${(rebase.stderr || rebase.stdout || '').trim().split('\n')[0] ?? ''}。`
-            + '请在仓库里手动 `git pull --rebase` 处理完冲突，再回来点一次同步。',
-        };
-      }
+      // 推送带重试；仍失败的由本机服务的补推巡检（PendingPushWatchdog）接着推并提醒。
+      const pushed = await this.pushWithRetry(true);
+      if (pushed.ok) return { committed, pushed: true };
       return {
         committed,
         pushed: false,
         pushFailed: true,
-        warning: explainGitFailure('git push', push.stderr),
+        ...(pushed.warning ? { warning: pushed.warning } : {}),
       };
     } catch (error) {
       return {
@@ -344,6 +426,10 @@ export function explainGitFailure(step: string, stderr: string): string {
   const raw = stderr.trim();
   // 我们自己写好的说明（带着试过哪些路径），原样透出，别被下面的 xcrun 分支盖掉。
   if (raw.startsWith(MISSING_GIT_PREFIX)) return `${step} 失败：${raw}`;
+  if (raw.startsWith(GIT_TIMEOUT_PREFIX)) {
+    return `${step} 失败：${raw.slice(GIT_TIMEOUT_PREFIX.length)}。内容已提交到本机仓库，`
+      + '本机服务会每 10 分钟自动补推，推上去之前会弹系统通知提醒。';
+  }
   if (/xcrun|CommandLineTools|xcode-select/i.test(raw)) {
     return `${step} 失败：本机服务跑不起来 git——它以登录项常驻，拿到的 PATH 比你终端里的窄，`
       + '只找到了 macOS 自带的那层 git 壳（那东西得先经 xcrun 才能干活）。'
@@ -369,6 +455,10 @@ export function explainGitFailure(step: string, stderr: string): string {
       + '你的 Agent 从远端读就看不到它。在仓库里手动 `git push` 一次看看报什么，'
       + '配好凭证后回来点一次同步即可重试。';
   }
+  if (/unable to access|Could not resolve host|Failed to connect|Connection (reset|refused|timed out)|Received HTTP code \d+ from proxy/i.test(raw)) {
+    return `${step} 失败：这台电脑连不上 GitHub（${raw.split('\n')[0]}）。内容已提交到本机仓库，`
+      + '本机服务会每 10 分钟自动补推，推上去之前会弹系统通知提醒。';
+  }
   if (/no upstream|does not appear to be a git repository|couldn't find remote/i.test(raw)) {
     return `${step} 失败：这个仓库没有配置远端（或当前分支没有上游）。`
       + '内容只在本机仓库里。`git remote -v` 看看有没有远端，'
@@ -378,5 +468,5 @@ export function explainGitFailure(step: string, stderr: string): string {
     return `${step} 失败：远端有你本地还没有的提交，被拒了。`
       + '在仓库里 `git pull --rebase` 之后再回来点一次同步。';
   }
-  return `${step} 失败：${raw || '未知错误'}`;
+  return `${step} 失败：${raw || 'git 没有给出任何报错（常见于网络中断）'}`;
 }

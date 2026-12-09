@@ -159,17 +159,60 @@ export interface GitRunResult {
   stdout?: string;
 }
 
+/**
+ * 联网的 git 命令（push / pull / fetch）的超时。
+ *
+ * 原来所有 git 命令统一 30 秒，连 GitHub 慢一点的早上 push 就被掐断；而且被掐断时
+ * stderr 是空的，同步记录里只剩一句「git push 失败：未知错误」——2026-08 到 12 月
+ * 大部分推送失败都长这样，没人看得出是超时（2026-12-09 九条全挂、会员当天没收到观察）。
+ */
+export const GIT_NETWORK_TIMEOUT_MS = 120_000;
+const GIT_LOCAL_TIMEOUT_MS = 30_000;
+const NETWORK_SUBCOMMANDS = new Set(['push', 'pull', 'fetch']);
+
+export interface RunGitOptions {
+  timeoutMs?: number;
+}
+
+function gitSubcommand(args: readonly string[]): string | undefined {
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (arg === '-c' || arg === '-C') { index += 1; continue; }
+    if (!arg.startsWith('-')) return arg;
+  }
+  return undefined;
+}
+
 /** 在仓库里跑一条 git 命令。用探好的绝对路径，并带上补齐过的 PATH。 */
-export async function runGit(repoPath: string, args: string[]): Promise<GitRunResult> {
+export async function runGit(
+  repoPath: string,
+  args: string[],
+  options: RunGitOptions = {},
+): Promise<GitRunResult> {
   const { command, tried } = await resolveGitOnce();
   // 探不到就直说，别让 execFile 甩一个 ENOENT 或 xcrun 的英文报错出去。
   if (!command) return { code: 127, stderr: explainMissingGit(tried) };
+  const subcommand = gitSubcommand(args);
+  const timeoutMs = options.timeoutMs
+    ?? (subcommand && NETWORK_SUBCOMMANDS.has(subcommand) ? GIT_NETWORK_TIMEOUT_MS : GIT_LOCAL_TIMEOUT_MS);
   return new Promise(resolveRun => {
     execFile(
       command,
       ['-C', repoPath, ...args],
-      { env: gitEnvironment(), timeout: 30_000 },
+      { env: gitEnvironment(), timeout: timeoutMs },
       (error, stdout, stderr) => {
+        const failure = error as (NodeJS.ErrnoException & { killed?: boolean; signal?: string | null }) | null;
+        // 被超时掐断时 code 不是数字、stderr 往往是空的——必须明说是超时，不能落成「未知错误」。
+        if (failure && (failure.killed || failure.signal)) {
+          const seconds = Math.round(timeoutMs / 1000);
+          resolveRun({
+            code: 124,
+            stderr: `${GIT_TIMEOUT_PREFIX}git ${subcommand ?? ''} 超过 ${seconds} 秒没有完成（多半是这台电脑连 GitHub 的网络慢或断了）`
+              + `${stderr?.trim() ? `；git 输出：${stderr.trim()}` : ''}`,
+            stdout: stdout ?? '',
+          });
+          return;
+        }
         const code =
           error && typeof (error as { code?: unknown }).code === 'number'
             ? (error as { code: number }).code
@@ -181,6 +224,9 @@ export async function runGit(repoPath: string, args: string[]): Promise<GitRunRe
     );
   });
 }
+
+/** runGit 超时时 stderr 的固定开头，便于调用方识别「这是网络问题，值得重试」。 */
+export const GIT_TIMEOUT_PREFIX = '[超时] ';
 
 export interface ToolCommand {
   command: string;

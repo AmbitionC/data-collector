@@ -123,6 +123,13 @@ export class SinkRouter {
     return undefined;
   }
 
+  /** 所有会推送的仓库收件箱去向（补推巡检用）。 */
+  pushTargets(): RepoInboxSink[] {
+    return [...this.sinks.values()].filter(
+      (sink): sink is RepoInboxSink => sink instanceof RepoInboxSink && sink.pushes,
+    );
+  }
+
   /** Trusted directed destination: an exact-capable repo inbox, never a Markdown alias. */
   directedSyncTarget(source: string): {
     type: 'repo-inbox';

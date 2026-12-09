@@ -16,6 +16,8 @@ import {
   type SinksConfig,
 } from '../../packages/bridge/src/sinks/index.js';
 import { createTemporaryDirectoryTracker } from '../helpers/temp.js';
+import { GIT_TIMEOUT_PREFIX } from '../../packages/bridge/src/git.js';
+import { PendingPushWatchdog } from '../../packages/bridge/src/sinks/pendingPushWatchdog.js';
 
 const temporaryDirectories = createTemporaryDirectoryTracker();
 afterEach(() => temporaryDirectories.cleanup());
@@ -655,5 +657,95 @@ describe('push 默认开着，显式关掉才不推', () => {
 
     expect(runGit).toHaveBeenCalledWith(repo, expect.arrayContaining(['commit', '-m']));
     expect(runGit).not.toHaveBeenCalledWith(repo, ['push']);
+  });
+});
+
+describe('推送失败不再静默（2026-12-09：九条只停在本机、会员当天没收到观察）', () => {
+  it('网络超时会自动重试，重试成功就算已推送', async () => {
+    const repo = await temporaryDirectory();
+    let pushes = 0;
+    const waits: number[] = [];
+    const sink = new RepoInboxSink({
+      id: 'lt',
+      repoPath: repo,
+      push: true,
+      fetch: pngFetcher(),
+      resolveAddresses: PUBLIC_DNS,
+      sleep: async ms => { waits.push(ms); },
+      runGit: async (_repo, args) => {
+        if (args[0] !== 'push') return { code: 0, stderr: '', stdout: '' };
+        pushes += 1;
+        return pushes < 3
+          ? { code: 124, stderr: `${GIT_TIMEOUT_PREFIX}git push 超过 120 秒没有完成`, stdout: '' }
+          : { code: 0, stderr: '', stdout: '' };
+      },
+    });
+    const result = await sink.save(organize(nowcoderDoc({ images: [] })));
+    const detail = result.detail as { pushed?: boolean; pushFailed?: boolean };
+    expect(pushes).toBe(3);
+    expect(waits).toEqual([10_000, 30_000]);
+    expect(detail.pushed).toBe(true);
+    expect(detail.pushFailed).toBeUndefined();
+  });
+
+  it('权限类失败不重试（重试也没用）', async () => {
+    const repo = await temporaryDirectory();
+    let pushes = 0;
+    const sink = new RepoInboxSink({
+      id: 'lt', repoPath: repo, push: true, fetch: pngFetcher(), resolveAddresses: PUBLIC_DNS,
+      sleep: async () => {},
+      runGit: async (_repo, args) => {
+        if (args[0] !== 'push') return { code: 0, stderr: '', stdout: '' };
+        pushes += 1;
+        return { code: 128, stderr: 'fatal: Authentication failed', stdout: '' };
+      },
+    });
+    await sink.save(organize(nowcoderDoc({ images: [] })));
+    expect(pushes).toBe(1);
+  });
+
+  it('超时的报错说清是超时、会自动补推，不再是「未知错误」', () => {
+    const message = explainGitFailure('git push', `${GIT_TIMEOUT_PREFIX}git push 超过 120 秒没有完成`);
+    expect(message).toContain('超过 120 秒');
+    expect(message).toContain('自动补推');
+    expect(explainGitFailure('git push', '')).not.toContain('未知错误');
+  });
+
+  it('补推巡检：推不上去超过 15 分钟弹通知，推上去后记为已送达并再通知一次', async () => {
+    let clock = 0;
+    let ahead = 3;
+    let pushOk = false;
+    const notes: string[] = [];
+    const recovered: string[] = [];
+    const watchdog = new PendingPushWatchdog({
+      now: () => clock,
+      targets: () => [{
+        id: 'lt',
+        label: 'life-teachers 收件箱',
+        pushes: true,
+        unpushedCount: async () => ahead,
+        pushPending: async () => {
+          if (!pushOk) return { ok: false, transient: true, warning: '连不上 GitHub' };
+          ahead = 0;
+          return { ok: true };
+        },
+      }],
+      onRecovered: async id => { recovered.push(id); },
+      notify: async title => { notes.push(title); },
+      log: () => {},
+    });
+    await watchdog.tick();
+    expect(notes).toEqual([]);
+    clock = 16 * 60_000;
+    await watchdog.tick();
+    expect(notes).toEqual(['life-teachers 收件箱推送失败']);
+    clock = 26 * 60_000;
+    await watchdog.tick();
+    expect(notes).toHaveLength(1);
+    pushOk = true;
+    await watchdog.tick();
+    expect(notes).toEqual(['life-teachers 收件箱推送失败', 'life-teachers 收件箱已补推']);
+    expect(recovered).toContain('lt');
+    expect(watchdog.pending()).toEqual([]);
   });
 });

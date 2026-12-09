@@ -80,10 +80,12 @@ import {
   deleteEntries,
   listLibrary,
   loadZsxqLibraryIndex,
+  markPushedEntries,
   pendingIds,
   readEntry,
   syncEntries,
 } from '../library/index.js';
+import { PendingPushWatchdog } from '../sinks/pendingPushWatchdog.js';
 import {
   buildStampCommit,
   shouldDeferArtifactUpdate,
@@ -287,6 +289,21 @@ function directedRouteId(raw: string): string {
   }
 }
 
+/** macOS 系统通知（其他平台只写日志）。通知失败绝不影响服务。 */
+function macSystemNotify(title: string, message: string): Promise<void> {
+  console.warn(`[notify] ${title}：${message}`);
+  if (process.platform !== 'darwin') return Promise.resolve();
+  return new Promise<void>(resolveNotify => {
+    const child = spawn(
+      '/usr/bin/osascript',
+      ['-e', `display notification ${JSON.stringify(message)} with title "Data Collector" subtitle ${JSON.stringify(title)} sound name "Basso"`],
+      { stdio: 'ignore' },
+    );
+    child.on('close', () => resolveNotify());
+    child.on('error', () => resolveNotify());
+  });
+}
+
 export interface StartBridgeOptions extends ConfigOverrides {
   fetch?: typeof fetch;
   resolveAddresses?: ResolveAddresses;
@@ -320,6 +337,8 @@ export interface StartBridgeOptions extends ConfigOverrides {
   /** invest-model 本机工作区（引流稿件出箱）；缺省 ~/code/invest-model，不存在则不启用。 */
   investOutreachRepoPath?: string;
   outreachCheckIntervalMs?: number;
+  /** 补推巡检间隔，默认 10 分钟。 */
+  pushWatchdogIntervalMs?: number;
 }
 
 export interface BridgeHandle {
@@ -2710,6 +2729,27 @@ export async function startBridge(options: StartBridgeOptions = {}): Promise<Bri
     }, options.collectionPlanCheckIntervalMs ?? 15 * 60_000);
     collectionPlanTimer.unref?.();
   }
+  /*
+   * 补推巡检（2026-12-09）：采集内容提交进本机仓库却没推上 GitHub 时，云端 Agent 看不到，
+   * 以前要等第二天采集才顺带推上去、中间没有任何提醒。这里每 10 分钟补推一次，
+   * 推不上去超过 15 分钟就弹系统通知。
+   */
+  let pushWatchdogTimer: NodeJS.Timeout | undefined;
+  if (options.enableCollectionPlanScheduler) {
+    const pushWatchdog = new PendingPushWatchdog({
+      targets: () => router.pushTargets(),
+      onRecovered: targetId => markPushedEntries(config.libraryRoot, targetId),
+      notify: (title, message) => macSystemNotify(title, message),
+    });
+    const runPushWatchdog = () => {
+      if (closing) return;
+      void trackOperation(pushWatchdog.tick().catch(error => {
+        console.warn(`[push] 补推巡检失败：${error instanceof Error ? error.message : error}`);
+      }));
+    };
+    pushWatchdogTimer = setInterval(runPushWatchdog, options.pushWatchdogIntervalMs ?? 10 * 60_000);
+    pushWatchdogTimer.unref?.();
+  }
   let outreachTimer: NodeJS.Timeout | undefined;
   if (options.enableCollectionPlanScheduler) {
     outreachTimer = setInterval(() => {
@@ -2742,6 +2782,7 @@ export async function startBridge(options: StartBridgeOptions = {}): Promise<Bri
         if (feJourneyTimer) clearInterval(feJourneyTimer);
         if (collectionPlanTimer) clearInterval(collectionPlanTimer);
         if (outreachTimer) clearInterval(outreachTimer);
+        if (pushWatchdogTimer) clearInterval(pushWatchdogTimer);
         for (const socket of websocketServer.clients) socket.close(1001, 'server shutdown');
         const websocketClosed = new Promise<void>(resolveClosed => {
           websocketServer.close(() => resolveClosed());
