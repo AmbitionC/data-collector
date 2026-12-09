@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { appendFile, mkdir, mkdtemp, open, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,7 +14,8 @@ const STALE_LOCK_MS = 15 * 60_000, IDLE = new Set(['not_due', 'already_running',
 export interface JobResult { outcome: string; [key: string]: unknown }
 
 /** One tick at most per machine. A dead or overdue holder cannot wedge the schedule. */
-export async function withLock<T>(path: string, now: number, work: () => Promise<T>): Promise<T | undefined> {
+const isRunner = (pid: number): boolean => { try { return /cli\.js/u.test(execFileSync('/bin/ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8', timeout: 5000 })); } catch { return false; } };
+export async function withLock<T>(path: string, now: number, work: () => Promise<T>, staleMs = STALE_LOCK_MS): Promise<T | undefined> {
   const acquire = async () => { const handle = await open(path, 'wx', 0o600); await handle.writeFile(String(process.pid)); await handle.close(); };
   try { await acquire(); }
   catch (error) {
@@ -22,7 +23,10 @@ export async function withLock<T>(path: string, now: number, work: () => Promise
     const [holder, info] = await Promise.all([readFile(path, 'utf8').catch(() => ''), stat(path).catch(() => undefined)]);
     let alive = false;
     try { process.kill(Number(holder), 0); alive = Number(holder) > 0; } catch { alive = false; }
-    if (alive && info && now - info.mtimeMs < STALE_LOCK_MS) return undefined;
+    if (alive && info && now - info.mtimeMs < staleMs) return undefined;
+    // 2026-12-09: a stale holder that is still alive used to keep running next to the new one and both wrote the state.
+    // Only a process that is one of our runners is killed; a recycled pid belonging to anything else is left alone.
+    if (alive && isRunner(Number(holder))) { try { process.kill(Number(holder), 'SIGKILL'); } catch { /* already gone */ } }
     await rm(path, { force: true }); await acquire();
   }
   try { return await work(); } finally { await rm(path, { force: true }); }
@@ -113,13 +117,13 @@ export const notifyUser = (configDir: string) => async (message: string): Promis
 };
 
 
-export async function runJob<S, R extends JobResult>(input: { configDir: string; name: string; now: () => number; initial(): Promise<S>; tick(state: S, save: (state: S) => Promise<void>): Promise<R>; watch?: (message: string) => Promise<void>; logWaiting?: boolean }): Promise<R | JobResult> {
+export async function runJob<S, R extends JobResult>(input: { configDir: string; name: string; now: () => number; initial(): Promise<S>; tick(state: S, save: (state: S) => Promise<void>): Promise<R>; watch?: (message: string) => Promise<void>; logWaiting?: boolean; staleMs?: number }): Promise<R | JobResult> {
   const root = join(input.configDir, 'nowcoder-autopilot'), path = join(root, `${input.name}.json`);
   await mkdir(root, { recursive: true, mode: 0o700 });
   const result: R | JobResult = await withLock(join(root, `${input.name}.lock`), input.now(), async () => {
     const state: S = await readFile(path, 'utf8').then(async raw => ({ ...await input.initial(), ...JSON.parse(raw) as S }), async (error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return input.initial(); throw error; });
     return input.tick(state, next => atomicWriteText(root, path, `${JSON.stringify(next)}\n`)).catch((error: unknown): JobResult => ({ outcome: 'technical_failure', detail: error instanceof Error ? error.message : 'unknown' }));
-  }) ?? { outcome: 'already_running' };
+  }, input.staleMs) ?? { outcome: 'already_running' };
   if (!IDLE.has(result.outcome) || (input.logWaiting && result.outcome === 'waiting')) await appendFile(join(root, `${input.name}.log.jsonl`), `${JSON.stringify({ at: new Date(input.now()).toISOString(), ...result })}\n`, { mode: 0o600 });
   if (input.watch) await watchJobs(root, input.now(), input.watch).catch(() => undefined);
   return result;

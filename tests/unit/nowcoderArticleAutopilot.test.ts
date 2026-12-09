@@ -56,7 +56,7 @@ describe('article autopilot', () => {
     const h = harness(), api = h.deps.api, state = initialArticleState(), id = '2026-11-07-am';
     h.deps.api = async (p, m, b) => p === '/article-1' ? { entry: { publicationAttempts: [{ key: 'key-000000000', state: 'uncertain' }] } } : api(p, m, b);
     state.inflight = { key: 'key-000000000', id: 'article-1', slot: id };
-    expect((await run(state, h.deps)).outcome).toBe('not_due');
+    expect(await run(state, h.deps)).toMatchObject({ outcome: 'isolated_uncertain', detail: 'recovered' }); // logged, not silent
     expect(state.slots[id]?.state).toBe('uncertain');
   });
   it('keeps the slot open when the plugin refuses before clicking', async () => {
@@ -79,7 +79,8 @@ describe('article autopilot', () => {
   });
   it('enforces windows, rotation and content rules', () => {
     expect(currentSlot(AM)?.id).toBe('2026-11-07-am');
-    expect(currentSlot(Date.parse('2026-11-07T05:00:00.000Z'))).toBeNull();
+    expect(currentSlot(Date.parse('2026-11-07T05:00:00.000Z'))?.id).toBe('2026-11-07-am'); // late attempts until 13:30
+    expect(currentSlot(Date.parse('2026-11-07T06:00:00.000Z'))).toBeNull();
     expect(pickSources([leaf, { ...leaf, company: 'Meituan', url: 'm' }], [], 'Bytedance')[0]?.company).toBe('Meituan');
     expect(articleRejection(article, 'Tencent')).toBeUndefined();
     expect(articleRejection({ ...article, title: '腾讯 二面｜整理版' }, 'Tencent')).toBe('title');
@@ -156,5 +157,39 @@ describe('seeding recent posts', () => {
     const state = initialArticleState(); await seedRecent(state, dir);
     expect(state.recent?.map(p => [p.kind, p.title])).toEqual([['data', '找实习还要不要挑方向']]);
     expect(nextForm(state.dataForms?.at(-1))).toBe('list');
+  });
+});
+
+describe('stability (2026-12-09 owner: a scheduled post must not fail while running)', () => {
+  const PM = Date.parse('2026-11-07T10:40:00.000Z');
+  it('rewrites a rejected draft with the reason instead of giving up the slot', async () => {
+    const prompts: string[] = [], { deps } = harness(); let n = 0;
+    deps.generate = async prompt => { prompts.push(prompt); n += 1; return { value: n <= 2 ? { ...article, body: `${body}\n\n这里我卡了` } : article }; };
+    expect((await run(initialArticleState(), deps)).outcome).toBe('published');
+    expect(prompts.some(p => p.includes('<previous_attempt>') && p.includes('固定句子'))).toBe(true);
+  });
+  it('retries a model call that timed out once', async () => {
+    const { deps } = harness(); let calls = 0;
+    deps.generate = async () => { calls += 1; if (calls === 1) throw new Error('起草超时'); return { value: article }; };
+    expect((await run(initialArticleState(), deps)).outcome).toBe('published');
+  });
+  it('tells the user once when the plugin stays disconnected, and once more if the slot is missed', async () => {
+    let now = PM; const h = harness(), api = h.deps.api; h.deps.now = () => now;
+    h.deps.api = async (p, m, b) => p === '/runtime' ? { connected: false } : api(p, m, b);
+    const wake = vi.fn(async () => undefined); h.deps.wakeBrowser = wake;
+    const state = initialArticleState(); state.slots['2026-11-07-am'] = { state: 'published' };
+    for (let i = 0; i < 200; i++) { await run(state, h.deps); now += 60_000; }
+    const messages = (h.deps.notify as ReturnType<typeof vi.fn>).mock.calls.map(c => String(c[0]));
+    expect(messages).toHaveLength(2);
+    expect(messages[0]).toContain('插件没连上');
+    expect(messages[1]).toContain('2026-11-07-pm 没发出');
+    expect(state.slots['2026-11-07-pm']?.state).toBe('missed');
+    expect(wake.mock.calls.length).toBeGreaterThanOrEqual(10); // every 10 minutes from minute 3
+  });
+  it('reports a slot during which the runner never ran', async () => {
+    const { deps } = harness(); deps.now = () => Date.parse('2026-11-07T14:00:00.000Z'); // 22:00, both slots over
+    const state = initialArticleState(); state.slots['2026-11-07-am'] = { state: 'published' };
+    expect((await run(state, deps)).outcome).toBe('not_due');
+    expect(deps.notify).toHaveBeenCalledWith(expect.stringContaining('没有跑起来'));
   });
 });

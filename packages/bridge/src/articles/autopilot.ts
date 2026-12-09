@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { codexJson, notifyUser, runJob, type JobResult } from '../autopilot/core.js';
@@ -6,14 +7,17 @@ import { dataBundle, unbackedNumbers, type DataBundle } from '../operations/site
 
 /** Deterministic article runner: one slot, one attempt, its own state. The model only writes the draft. */
 export const ARTICLE_POLICY = { browser: 'chrome', accountId: '544222414', maxSourcesPerTick: 3, maxTriesPerSlot: 3, retryMs: 15 * 60_000, networkRetryMs: 5 * 60_000, networkNoticeAfter: 6,
-  slots: { am: { start: 10 * 60 + 30, end: 12 * 60 }, pm: { start: 18 * 60 + 30, end: 20 * 60 } } } as const;
+  // 2026-12-09 owner: a slot must not be lost because the browser was busy for the first hour. Late attempts run until end.
+  slots: { am: { start: 10 * 60 + 30, end: 13 * 60 + 30 }, pm: { start: 18 * 60 + 30, end: 21 * 60 + 30 } },
+  /** Drafts per tick (each draft = write + polish); a rejected draft is rewritten with the reason instead of burning a slot try. */
+  draftsPerTick: 3, waitNoticeMs: 20 * 60_000, tickBudgetMs: 40 * 60_000, lockStaleMs: 55 * 60_000 } as const;
 const CATALOG = 'https://fe-journey-main-ktantdfjcs.cn-hangzhou.fcapp.run/article/navList?module=interview';
 const SOURCE_ROOT = 'https://font-end-journey-resources.oss-cn-hangzhou.aliyuncs.com/interview';
 export const COMPANIES = [['Bytedance', '字节'], ['Meituan', '美团'], ['Kuaishou', '快手'], ['Pinduoduo', '拼多多'], ['Alibaba', '阿里'], ['Tencent', '腾讯']] as const;
 
 export interface Leaf { key: string; company: string; label: string; url: string; updatedAt: string }
 export interface GeneratedArticle { decision: 'write' | 'skip'; title: string; body: string; notes: string }
-export interface ArticleState { schemaVersion: 1; slots: Record<string, { state: string; articleId?: string; url?: string }>; used: string[]; lastCompany: string | null; inflight: { key: string; id: string; slot: string; source?: string } | null; dataTitles?: string[]; recent?: RecentPost[]; dataForms?: DataForm[]; notified: Record<string, string>; tries: Record<string, number>; retryAt: string | null; networkFailures?: number }
+export interface ArticleState { schemaVersion: 1; slots: Record<string, { state: string; articleId?: string; url?: string }>; used: string[]; lastCompany: string | null; inflight: { key: string; id: string; slot: string; source?: string } | null; dataTitles?: string[]; recent?: RecentPost[]; dataForms?: DataForm[]; notified: Record<string, string>; tries: Record<string, number>; retryAt: string | null; networkFailures?: number; waiting?: { slot: string; detail: string; since: string } }
 /** What the last posts looked like, so the next one cannot reuse their opening, closing or link sentence (2026-12-09 owner). */
 export interface RecentPost { kind: 'interview' | 'data'; title: string; opening: string; closing: string; domain: boolean; form?: DataForm }
 export type DataForm = 'list' | 'view' | 'ask';
@@ -38,6 +42,8 @@ export interface ArticleDeps {
   /** One-off publish outside the regular windows when the user asks for it now. */
   manualSlot?: { day: string; slot: 'am' | 'pm'; id: string };
   notify(message: string): Promise<void>; now(): number; sleep(ms: number): Promise<void>;
+  /** Brings Chrome up in the background so the plugin can reconnect; never reloads a page. */
+  wakeBrowser?(): Promise<void>;
 }
 
 export function currentSlot(now: number): { day: string; slot: 'am' | 'pm'; id: string } | null {
@@ -89,25 +95,46 @@ const SCHEMA = { type: 'object', additionalProperties: false, required: ['decisi
 export async function articleTick(state: ArticleState, deps: ArticleDeps, options: { live: boolean; save(state: ArticleState): Promise<void> }): Promise<Record<string, unknown>> {
   const { live, save } = options, slot = deps.manualSlot ?? currentSlot(deps.now());
   if (state.inflight) { // Only the journal decides a crashed attempt; the slot is never sent again.
-    const { inflight } = state, attempt = (await deps.api(`/${inflight.id}`)).entry.publicationAttempts?.find((a: { key: string }) => a.key === inflight.key);
+    const { inflight } = state, entry = (await deps.api(`/${inflight.id}`)).entry, attempt = entry.publicationAttempts?.find((a: { key: string }) => a.key === inflight.key);
     // No journal entry means the server refused before any send, so the slot stays open for a later try.
-    if (attempt && attempt.state !== 'rejected') state.slots[inflight.slot] = { state: attempt.state, articleId: inflight.id };
+    // 2026-12-09: a run that exited right after sending left no log line and no url; the recovery now records both.
+    const url = attempt?.receipt?.url ?? entry.receipt?.url;
+    if (attempt && attempt.state !== 'rejected') state.slots[inflight.slot] = { state: attempt.state, articleId: inflight.id, ...(url ? { url } : {}) };
     else state.used = state.used.filter(url => url !== inflight.source);
     state.inflight = null; await save(state);
+    if (attempt && attempt.state !== 'rejected') return { outcome: attempt.state === 'published' ? 'published' : 'isolated_uncertain', detail: 'recovered', articleId: inflight.id, url };
   }
+  if (live) await reportMissedSlots(state, deps, save);
   if (live && (!slot || state.slots[slot.id] || (state.retryAt && deps.now() < Date.parse(state.retryAt)))) return { outcome: 'not_due' };
+  const wait = async (detail: string): Promise<Record<string, unknown>> => {
+    if (!live || !slot) return { outcome: 'waiting', detail };
+    if (state.waiting?.slot !== slot.id) { state.waiting = { slot: slot.id, detail, since: new Date(deps.now()).toISOString() }; await save(state); }
+    else if (state.waiting.detail !== detail) { state.waiting.detail = detail; await save(state); }
+    const key = `wait-${slot.id}`;
+    if (detail !== 'network' && !state.notified[key] && deps.now() - Date.parse(state.waiting.since) >= ARTICLE_POLICY.waitNoticeMs) {
+      state.notified[key] = new Date(deps.now()).toISOString(); await save(state);
+      await deps.notify(`牛客发文已等了 20 分钟还没开始：${WAIT_TEXT[detail] ?? detail}。时段内恢复会自动补发`).catch(() => undefined);
+    }
+    return { outcome: 'waiting', detail };
+  };
   const [runtime, limits] = await Promise.all([deps.api('/runtime'), deps.api('/limits')]);
   if (limits.verification) { // Notify and log once; later minutes are silent waiting.
     if (state.notified.verification) return { outcome: 'waiting', detail: 'verification' };
     state.notified.verification = new Date(deps.now()).toISOString(); await save(state); await deps.notify('牛客发文遇到验证，需要你处理').catch(() => undefined); return { outcome: 'needs_user', detail: 'verification' }; }
   delete state.notified.verification;
-  if (!runtime.connected || runtime.active) return { outcome: 'waiting', detail: 'runtime' };
-  if (live && limits.nextAllowedAt && Date.parse(limits.nextAllowedAt) > deps.now()) return { outcome: 'waiting', detail: 'interval' };
+  if (!runtime.connected) {
+    // 2026-12-05: the plugin stayed disconnected for the whole morning slot. Nudge Chrome every 10 minutes while waiting.
+    const since = state.waiting?.slot === slot?.id ? Date.parse(state.waiting!.since) : deps.now(), waited = deps.now() - since;
+    if (live && deps.wakeBrowser && waited >= 3 * 60_000 && Math.floor(waited / 60_000) % 10 === 3) await deps.wakeBrowser().catch(() => undefined);
+    return wait('runtime-disconnected');
+  }
+  if (runtime.active) return wait('runtime-busy');
+  if (live && limits.nextAllowedAt && Date.parse(limits.nextAllowedAt) > deps.now()) return wait('interval');
   // 2026-11-24 user: being offline must not use up the slot. Probe first; only a reachable site counts as a try.
   if (live && deps.online && !await deps.online().catch(() => false)) {
     state.networkFailures = (state.networkFailures ?? 0) + 1; state.retryAt = new Date(deps.now() + ARTICLE_POLICY.networkRetryMs).toISOString(); await save(state);
     if (state.networkFailures === ARTICLE_POLICY.networkNoticeAfter) await deps.notify('牛客发文连不上外网已约半小时，网络恢复后会自动继续').catch(() => undefined);
-    return { outcome: 'waiting', detail: 'network' };
+    return wait('network');
   }
   if (live) state.networkFailures = 0;
   if (live) { // Counted before any model call, so a failing slot can never spend tokens every minute.
@@ -118,15 +145,15 @@ export async function articleTick(state: ArticleState, deps: ArticleDeps, option
   // 2026-11-11 user: at least half the posts in hot-list style. The evening slot writes a data post.
   if (deps.dataBundle && (deps.kind === 'data' || (deps.kind !== 'interview' && slot?.slot === 'pm'))) return dataArticle(state, deps, { live, save, slot });
   const sources = pickSources(await deps.catalog(), state.used, state.lastCompany).slice(0, ARTICLE_POLICY.maxSourcesPerTick), skipped: Array<{ url: string; reason: string }> = [];
+  const budget = { drafts: ARTICLE_POLICY.draftsPerTick, until: deps.now() + ARTICLE_POLICY.tickBudgetMs };
   // 2026-12-09 owner: every morning post carried the same site sentence. The link now alternates with the previous morning post.
   const recent = state.recent ?? [], domain = !recent.filter(p => p.kind === 'interview').at(-1)?.domain, guide = await styleGuide();
   for (const leaf of sources) {
+    if (budget.drafts <= 0 || deps.now() >= budget.until) break;
     // 2026-11-30 user: hot-list titles only led to "今天热榜…" openings; the interview post stands on its own.
-    const first = await deps.generate(`${RULES}${domain ? DOMAIN_ON : DOMAIN_OFF}${recentBlock(recent, 'interview')}${guide}\n\n<source>${(await deps.source(leaf.url)).slice(0, 12000)}</source>`);
-    // Second, fresh pass only rewrites tone, with the same guide; the deterministic checks below still decide.
-    const generated = first.value.decision === 'skip' ? first : await deps.generate(`${POLISH}${guide}\n\n<draft>${JSON.stringify(first.value)}</draft>`).catch(() => first), article = generated.value;
-    const reason = article.decision === 'skip' ? 'model-skip' : articleRejection(article, leaf.company, { domain, recent });
-    if (reason) { skipped.push({ url: leaf.url, reason, ...(live ? {} : { excerpt: article.body.slice(0, 400) }) }); state.used.push(leaf.url); await save(state); continue; }
+    const prompt = `${RULES}${domain ? DOMAIN_ON : DOMAIN_OFF}${recentBlock(recent, 'interview')}${guide}\n\n<source>${(await deps.source(leaf.url)).slice(0, 12000)}</source>`;
+    const { generated, reason } = await draft(deps, prompt, guide, budget, article => articleRejection(article, leaf.company, { domain, recent })), article = generated?.value;
+    if (reason || !generated || !article) { skipped.push({ url: leaf.url, reason: reason ?? 'no-draft', ...(live || !article ? {} : { excerpt: article.body.slice(0, 400) }) }); if (reason === 'model-skip') { state.used.push(leaf.url); await save(state); } continue; }
     return publishDraft(state, deps, { live, save, slot }, article, generated.usage, skipped, { provenance: 'compiled', source: leaf.url, onSent: () => { state.used.push(leaf.url); state.lastCompany = leaf.company; remember(state, 'interview', article); } });
   }
   return { outcome: 'no_article', skipped };
@@ -162,6 +189,56 @@ const SELF_REFERENCE = /热榜|热帖|热度|冲榜|今天刷到/u, STOCK = /这
  * 2026-12-09 owner: the evening posts had all become one short "…吗？" question with the same identity line and the same
  * "正在…的朋友" ending. The form now rotates in code, and two of the three forms must carry real site questions.
  */
+const REASON_TEXT: Record<string, string> = {
+  title: '标题不合规（面经帖只写公司、岗位、轮次；热帖 30 字内、不用统计/汇总/干货这类词）', length: '篇幅不在要求范围内', promotion: '出现了网址、注册、会员、扫码、私信这类引导',
+  'domain-repeated': '网站出现了不止一次', 'domain-present': '这一篇不该出现网站或域名', 'missing-practice-context': '第一段没交代这是自己拿题练习、模拟或整理',
+  'mentions-hot-list': '提到了热榜、热帖、热度或今天刷到', 'stock-phrase': '用了说过很多次的固定句子（如「完整题目和解析」「看过不少真实面经」「这里我卡了」）',
+  'repeated-opening': '开头和最近发过的帖子用了同样的说法', 'repeated-closing': '结尾和最近发过的帖子用了同样的说法', 'invented-experience': '写得像自己真的面过、当过面试官或在某公司工作',
+  'unbacked-number': '出现了材料里没有的数字', layout: '排版不对（段落要空行；面经帖题目要编号；合集要至少 4 道编号的题）',
+};
+const WAIT_TEXT: Record<string, string> = { 'runtime-disconnected': 'Chrome 里的发文插件没连上，请确认 Chrome 开着', 'runtime-busy': '浏览器一直被别的任务占着', interval: '和评论共用的发帖间隔还没到', network: '连不上外网', verification: '牛客要求验证' };
+
+/** One model call, retried once: a single timeout must not cost the slot (2026-12-02 起草超时). */
+async function generateOnce(deps: ArticleDeps, prompt: string) {
+  try { return await deps.generate(prompt); } catch { return deps.generate(prompt); }
+}
+/**
+ * Write → polish → check, and when the check fails, write again with the reason, within the tick's draft budget.
+ * A model skip ends the attempt for this source; any other rejection is fed back once per remaining draft.
+ */
+export async function draft(deps: ArticleDeps, prompt: string, guide: string, budget: { drafts: number; until: number }, check: (article: GeneratedArticle) => string | undefined): Promise<{ generated?: { value: GeneratedArticle; usage?: unknown }; reason?: string }> {
+  let feedback = '', last: { generated?: { value: GeneratedArticle; usage?: unknown }; reason?: string } = {};
+  while (budget.drafts > 0 && deps.now() < budget.until) {
+    budget.drafts -= 1;
+    const first = await generateOnce(deps, `${prompt}${feedback}`).catch(() => undefined);
+    if (!first) { last = { reason: 'generate-failed' }; continue; }
+    if (first.value.decision === 'skip') return { generated: first, reason: 'model-skip' };
+    const polished = await deps.generate(`${POLISH}${guide}\n\n<draft>${JSON.stringify(first.value)}</draft>`).catch(() => first);
+    // The polish pass may break a rule the first draft kept; fall back to the first draft before rewriting.
+    for (const candidate of polished === first ? [first] : [polished, first]) {
+      const reason = candidate.value.decision === 'skip' ? 'model-skip' : check(candidate.value);
+      if (!reason) return { generated: candidate };
+      last = { generated: candidate, reason };
+    }
+    feedback = `\n\n<previous_attempt>上一稿没通过检查：${REASON_TEXT[last.reason!] ?? last.reason}。请重写一篇，避开这个问题，其他要求不变。</previous_attempt>`;
+  }
+  return last;
+}
+
+/** Each finished slot either has a result or is reported once as missed, with the last reason it was waiting on. */
+async function reportMissedSlots(state: ArticleState, deps: ArticleDeps, save: (state: ArticleState) => Promise<void>): Promise<void> {
+  const now = deps.now(), shifted = new Date(now + 8 * 3_600_000), today = shifted.toISOString().slice(0, 10), minute = shifted.getUTCHours() * 60 + shifted.getUTCMinutes();
+  for (const name of ['am', 'pm'] as const) {
+    const id = `${today}-${name}`;
+    if (minute < ARTICLE_POLICY.slots[name].end || state.slots[id] || state.notified[`missed-${id}`]) continue;
+    const waited = state.waiting?.slot === id ? state.waiting.detail : undefined;
+    state.slots[id] = { state: 'missed' }; state.notified[`missed-${id}`] = new Date(now).toISOString(); await save(state);
+    await deps.notify(`牛客发文 ${id} 没发出：${waited ? WAIT_TEXT[waited] ?? waited : '这个时段定时任务没有跑起来（电脑可能睡眠或服务停了）'}`).catch(() => undefined);
+  }
+  // Keep notified small: only this week's keys.
+  for (const key of Object.keys(state.notified)) if (/^(?:missed|wait)-(\d{4}-\d{2}-\d{2})/u.exec(key)?.[1]! < new Date(now - 7 * 86_400_000 + 8 * 3_600_000).toISOString().slice(0, 10)) delete state.notified[key];
+}
+
 export const DATA_FORMS: Record<DataForm, { rule: string; min: number; max: number; numbered: number }> = {
   list: { min: 450, max: 1500, numbered: 4, rule: '合集清单：从 <site_questions> 里挑 4 到 6 道题，按一条主线串起来（比如同一类追问、同一个坑、同一种越问越深的问法），每道单独编号、原样写出题目并标上公司，再用一两句说这题难在哪、准备时往哪个方向想。像值得收藏的帖子，读完能直接拿去练。标题像真人随手起的，比如「最近 Agent 面经里追问最狠的几道」。' },
   view: { min: 450, max: 1800, numbered: 0, rule: '视角长文：从整理面经的人的视角，讲一个你从面经里看到的具体变化或反常识的发现。至少引用 3 道 <site_questions> 里的真题（原样写出，标上公司）当证据，有自己的判断，也承认判断不了的地方，口语，想到哪说到哪，可以编号。' },
@@ -211,16 +288,15 @@ async function dataArticle(state: ArticleState, deps: ArticleDeps, ctx: { live: 
   const questions = deps.siteQuestions ? await deps.siteQuestions().catch(() => [] as string[]) : [];
   // Without real questions the substance forms cannot be written honestly; fall back to the short question post.
   let form = nextForm(state.dataForms?.at(-1)); if (form !== 'ask' && questions.length < 6) form = 'ask';
+  const budget = { drafts: ARTICLE_POLICY.draftsPerTick, until: deps.now() + ARTICLE_POLICY.tickBudgetMs };
   const recentPosts = state.recent ?? [], guide = await styleGuide();
   const hot = samples.map(p => `【${p.title}】热度 ${p.hot}，浏览 ${p.views ?? '?'}，评论 ${p.comments ?? '?'}，${p.length} 字\n开头：${p.excerpt}`);
   const recent = (state.dataTitles ?? []).slice(-10);
   const prompt = `${DATA_RULES}\n\n<form>\n${DATA_FORMS[form].rule}\n</form>${recentBlock(recentPosts, 'data')}${guide}\n\n<site_questions>\n${questions.join('\n') || '（无）'}\n</site_questions>\n<stats>\n${bundle.lines.join('\n')}\n</stats>\n<hot_posts>\n${hot.join('\n\n')}\n</hot_posts>\n<site_interviews>\n${interviews.join('\n')}\n</site_interviews>\n<recent_titles>\n${recent.join('\n') || '（无）'}\n</recent_titles>`;
-  const first = await deps.generate(prompt);
-  const generated = first.value.decision === 'skip' ? first : await deps.generate(`${POLISH}${guide}\n\n<draft>${JSON.stringify(first.value)}</draft>`).catch(() => first), article = generated.value;
   // Numbers that appear in real site interview titles and questions (dates, rounds, sizes) are allowed when quoted from them.
   const allowed = { ...bundle, numbers: new Set([...bundle.numbers, ...[...interviews, ...questions].flatMap(line => line.match(/\d+(?:\.\d+)?%?/gu) ?? [])]) };
-  const reason = article.decision === 'skip' ? 'model-skip' : dataRejection(article, allowed, { form, recent: recentPosts });
-  if (reason) return { outcome: 'no_article', form, skipped: [{ url: 'data-post', reason, ...(ctx.live ? {} : { excerpt: article.body.slice(0, 400) }) }] };
+  const { generated, reason } = await draft(deps, prompt, guide, budget, article => dataRejection(article, allowed, { form, recent: recentPosts })), article = generated?.value;
+  if (reason || !generated || !article) return { outcome: 'no_article', form, skipped: [{ url: 'data-post', reason: reason ?? 'no-draft', ...(ctx.live || !article ? {} : { excerpt: article.body.slice(0, 400) }) }] };
   const sent = await publishDraft(state, deps, ctx, article, generated.usage, [], { provenance: 'personal', source: 'https://www.agent-journey.cn/interview', onSent: () => { state.dataTitles = [...(state.dataTitles ?? []), article.title].slice(-20); remember(state, 'data', article, form); } });
   return { ...sent, form };
 }
@@ -301,10 +377,11 @@ export async function runArticleAutopilot(input: { configDir: string; live: bool
       const newest = (await deps.catalog()).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 8);
       const found = await Promise.all(newest.map(async leaf => { const { title, questions } = extractQuestions(await text(leaf.url).catch(() => '')); return questions.map(q => `${leaf.company}｜${title || leaf.label}：${q}`); }));
       return found.flat().slice(0, 60);
-    }, ...(manual ? { manualSlot: manual } : {}), ...(dataEnabled ? { dataBundle: () => dataBundle(join(input.configDir, 'nowcoder-autopilot')) } : {}), ...(process.env.NOWCODER_ARTICLE_KIND === 'data' || process.env.NOWCODER_ARTICLE_KIND === 'interview' ? { kind: process.env.NOWCODER_ARTICLE_KIND } : {}), sleep: ms => new Promise(resolve => setTimeout(resolve, ms)), notify: notifyUser(input.configDir), source: text, generate: prompt => codexJson<GeneratedArticle>(prompt, SCHEMA, { effort: 'high', timeoutMs: 300_000 }),
+    }, ...(manual ? { manualSlot: manual } : {}), ...(dataEnabled ? { dataBundle: () => dataBundle(join(input.configDir, 'nowcoder-autopilot')) } : {}), ...(process.env.NOWCODER_ARTICLE_KIND === 'data' || process.env.NOWCODER_ARTICLE_KIND === 'interview' ? { kind: process.env.NOWCODER_ARTICLE_KIND } : {}), sleep: ms => new Promise(resolve => setTimeout(resolve, ms)), notify: notifyUser(input.configDir), source: text,
+    wakeBrowser: () => new Promise<void>(resolve => { if (process.platform !== 'darwin') return resolve(); const child = spawn('/usr/bin/open', ['-g', '-b', 'com.google.Chrome'], { stdio: 'ignore' }); child.on('close', () => resolve()); child.on('error', () => resolve()); }), generate: prompt => codexJson<GeneratedArticle>(prompt, SCHEMA, { effort: 'high', timeoutMs: 300_000 }),
     catalog: async () => (JSON.parse(await text(CATALOG)) as { data: { navData: any[] } }).data.navData.flatMap(company => leaves(company.children ?? [], company.key)) };
   // Waiting only happens inside a slot window, so logging it explains a missed slot (2026-11-11 evening).
-  return runJob<ArticleState, JobResult>({ configDir: input.configDir, name: input.live ? 'articles' : 'articles.dry-run', now: deps.now, logWaiting: true,
+  return runJob<ArticleState, JobResult>({ configDir: input.configDir, name: input.live ? 'articles' : 'articles.dry-run', now: deps.now, logWaiting: true, staleMs: ARTICLE_POLICY.lockStaleMs,
     tick: async (state, save) => { if (!state.recent) await seedRecent(state, join(input.configDir, 'nowcoder-articles')); return articleTick(state, deps, { live: input.live, save }) as Promise<JobResult>; },
     initial: async () => {
       const seeded = initialArticleState(), dir = join(input.configDir, 'nowcoder-articles');

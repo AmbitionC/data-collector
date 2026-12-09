@@ -13,7 +13,8 @@ export function postHoldUntil(now: number, posts: PostRecord): number | null {
   if (now < after) return after;
   const day = new Date(now + 8 * 3_600_000).toISOString().slice(0, 10), midnight = Date.parse(`${day}T00:00:00+08:00`);
   for (const slot of ['am', 'pm'] as const) {
-    const start = midnight + ARTICLE_POLICY.slots[slot].start * 60_000, end = midnight + ARTICLE_POLICY.slots[slot].end * 60_000;
+    // Comments yield only the first 90 minutes; the later part of a slot is for late attempts and must not stall comments (2026-12-09).
+    const start = midnight + ARTICLE_POLICY.slots[slot].start * 60_000, end = Math.min(midnight + ARTICLE_POLICY.slots[slot].end * 60_000, start + 90 * 60_000);
     if (now < start - POST_SPACING.beforeMs || now >= end || posts.settled(`${day}-${slot}`)) continue;
     return Math.min(end, Math.max(start, now) + POST_SPACING.recheckMs);
   }
