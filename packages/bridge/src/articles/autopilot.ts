@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { readFile, readdir } from 'node:fs/promises';
+import { appendFile, readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { codexJson, notifyUser, runJob, type JobResult } from '../autopilot/core.js';
 import { fetchHotPostSamples } from '../operations/hotList.js';
@@ -10,7 +10,14 @@ export const ARTICLE_POLICY = { browser: 'chrome', accountId: '544222414', maxSo
   // 2026-12-09 owner: a slot must not be lost because the browser was busy for the first hour. Late attempts run until end.
   slots: { am: { start: 10 * 60 + 30, end: 13 * 60 + 30 }, pm: { start: 18 * 60 + 30, end: 21 * 60 + 30 } },
   /** Drafts per tick (each draft = write + polish); a rejected draft is rewritten with the reason instead of burning a slot try. */
-  draftsPerTick: 3, waitNoticeMs: 20 * 60_000, tickBudgetMs: 40 * 60_000, lockStaleMs: 55 * 60_000 } as const;
+  draftsPerTick: 3, waitNoticeMs: 20 * 60_000, tickBudgetMs: 25 * 60_000, lockStaleMs: 55 * 60_000,
+  /** Worst cost of one draft begun just before the budget ends: write with one retry plus polish, each a 5-minute model call. */
+  draftWorstMs: 15 * 60_000, codexTimeoutMs: 300_000,
+  /** Preview, waiting out the shared post interval (≤3 min) and the publish request. */
+  publishWorstMs: 7 * 60_000,
+  /** Last resort only. 12-01/12-03/12-04: a 12-minute watchdog killed the run right after it sent the post, silently. It must outlast
+   * budget + one draft + publish, and end before the lock goes stale so no second runner overlaps. */
+  watchdogMs: 50 * 60_000 } as const;
 const CATALOG = 'https://fe-journey-main-ktantdfjcs.cn-hangzhou.fcapp.run/article/navList?module=interview';
 const SOURCE_ROOT = 'https://font-end-journey-resources.oss-cn-hangzhou.aliyuncs.com/interview';
 export const COMPANIES = [['Bytedance', '字节'], ['Meituan', '美团'], ['Kuaishou', '快手'], ['Pinduoduo', '拼多多'], ['Alibaba', '阿里'], ['Tencent', '腾讯']] as const;
@@ -378,7 +385,7 @@ export async function runArticleAutopilot(input: { configDir: string; live: bool
       const found = await Promise.all(newest.map(async leaf => { const { title, questions } = extractQuestions(await text(leaf.url).catch(() => '')); return questions.map(q => `${leaf.company}｜${title || leaf.label}：${q}`); }));
       return found.flat().slice(0, 60);
     }, ...(manual ? { manualSlot: manual } : {}), ...(dataEnabled ? { dataBundle: () => dataBundle(join(input.configDir, 'nowcoder-autopilot')) } : {}), ...(process.env.NOWCODER_ARTICLE_KIND === 'data' || process.env.NOWCODER_ARTICLE_KIND === 'interview' ? { kind: process.env.NOWCODER_ARTICLE_KIND } : {}), sleep: ms => new Promise(resolve => setTimeout(resolve, ms)), notify: notifyUser(input.configDir), source: text,
-    wakeBrowser: () => new Promise<void>(resolve => { if (process.platform !== 'darwin') return resolve(); const child = spawn('/usr/bin/open', ['-g', '-b', 'com.google.Chrome'], { stdio: 'ignore' }); child.on('close', () => resolve()); child.on('error', () => resolve()); }), generate: prompt => codexJson<GeneratedArticle>(prompt, SCHEMA, { effort: 'high', timeoutMs: 300_000 }),
+    wakeBrowser: () => new Promise<void>(resolve => { if (process.platform !== 'darwin') return resolve(); const child = spawn('/usr/bin/open', ['-g', '-b', 'com.google.Chrome'], { stdio: 'ignore' }); child.on('close', () => resolve()); child.on('error', () => resolve()); }), generate: prompt => codexJson<GeneratedArticle>(prompt, SCHEMA, { effort: 'high', timeoutMs: ARTICLE_POLICY.codexTimeoutMs }),
     catalog: async () => (JSON.parse(await text(CATALOG)) as { data: { navData: any[] } }).data.navData.flatMap(company => leaves(company.children ?? [], company.key)) };
   // Waiting only happens inside a slot window, so logging it explains a missed slot (2026-11-11 evening).
   return runJob<ArticleState, JobResult>({ configDir: input.configDir, name: input.live ? 'articles' : 'articles.dry-run', now: deps.now, logWaiting: true, staleMs: ARTICLE_POLICY.lockStaleMs,
@@ -388,4 +395,11 @@ export async function runArticleAutopilot(input: { configDir: string; live: bool
       for (const file of await readdir(dir).catch(() => [] as string[])) if (file.endsWith('.json')) seeded.used.push(...((JSON.parse(await readFile(join(dir, file), 'utf8')) as { sourceUrls?: string[] }).sourceUrls ?? []));
       return seeded;
     } });
+}
+
+/** The watchdog never exits silently: the run is logged and the user is told, so a killed run cannot look like nothing happened. */
+export async function recordWatchdog(configDir: string, live: boolean, notify: (message: string) => Promise<void> = notifyUser(configDir)): Promise<void> {
+  const minutes = Math.round(ARTICLE_POLICY.watchdogMs / 60_000);
+  await appendFile(join(configDir, 'nowcoder-autopilot', `${live ? 'articles' : 'articles.dry-run'}.log.jsonl`), `${JSON.stringify({ at: new Date().toISOString(), outcome: 'technical_failure', detail: 'watchdog', minutes })}\n`, { mode: 0o600 }).catch(() => undefined);
+  if (live) await Promise.race([notify(`牛客发文一次运行超过 ${minutes} 分钟被强制结束，下一分钟会按发帖记录接着处理本时段`).catch(() => undefined), new Promise(resolve => setTimeout(resolve, 20_000))]);
 }

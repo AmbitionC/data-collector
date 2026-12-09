@@ -2,7 +2,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { z } from 'zod';
 import { loadConfig } from '../config.js';
-import { runArticleAutopilot } from './autopilot.js';
+import { ARTICLE_POLICY, recordWatchdog, runArticleAutopilot } from './autopilot.js';
 import { articleIdSchema, articleImportSchema, articlePublishSchema, browserFamilySchema, nowcoderAccountIdSchema } from '@data-collector/shared';
 
 interface Io { stdout(value: string): void; stderr(value: string): void }
@@ -37,8 +37,9 @@ export async function runArticlesCli(args: string[], credentials: { baseUrl: str
   let result: any;
   if (action === 'autopilot') {
     // Without --send this imports and previews one draft; it never reaches the publish endpoint.
-    const watchdog = setTimeout(() => process.exit(3), 12 * 60_000); watchdog.unref();
-    result = await runArticleAutopilot({ configDir: loadConfig(values.has('--config') ? { configDir: values.get('--config')! } : {}).configDir, live: send, api: request });
+    const configDir = loadConfig(values.has('--config') ? { configDir: values.get('--config')! } : {}).configDir;
+    const watchdog = setTimeout(() => { io.stdout(`${JSON.stringify({ outcome: 'technical_failure', detail: 'watchdog' })}\n`); void recordWatchdog(configDir, send).finally(() => process.exit(3)); }, ARTICLE_POLICY.watchdogMs); watchdog.unref();
+    result = await runArticleAutopilot({ configDir, live: send, api: request });
     clearTimeout(watchdog);
   } else if (action === 'draft') {
     const file = values.get('--file')!;

@@ -193,3 +193,21 @@ describe('stability (2026-12-09 owner: a scheduled post must not fail while runn
     expect(deps.notify).toHaveBeenCalledWith(expect.stringContaining('没有跑起来'));
   });
 });
+
+describe('watchdog (12-01/12-03/12-04: killed silently right after sending)', () => {
+  it('outlasts the tick budget plus one draft and the publish, and ends before the lock goes stale', async () => {
+    const { ARTICLE_POLICY } = await import('../../packages/bridge/src/articles/autopilot.js');
+    expect(ARTICLE_POLICY.draftWorstMs).toBeGreaterThanOrEqual(3 * ARTICLE_POLICY.codexTimeoutMs);
+    expect(ARTICLE_POLICY.tickBudgetMs + ARTICLE_POLICY.draftWorstMs + ARTICLE_POLICY.publishWorstMs).toBeLessThan(ARTICLE_POLICY.watchdogMs);
+    expect(ARTICLE_POLICY.watchdogMs).toBeLessThan(ARTICLE_POLICY.lockStaleMs);
+  });
+  it('logs the killed run and tells the user', async () => {
+    const { mkdtemp, mkdir, readFile } = await import('node:fs/promises'), { tmpdir } = await import('node:os'), { join } = await import('node:path');
+    const { recordWatchdog } = await import('../../packages/bridge/src/articles/autopilot.js');
+    const dir = await mkdtemp(join(tmpdir(), 'wd-')); await mkdir(join(dir, 'nowcoder-autopilot'));
+    const notify = vi.fn(async () => undefined);
+    await recordWatchdog(dir, true, notify);
+    expect(JSON.parse(await readFile(join(dir, 'nowcoder-autopilot', 'articles.log.jsonl'), 'utf8'))).toMatchObject({ outcome: 'technical_failure', detail: 'watchdog' });
+    expect(notify).toHaveBeenCalledOnce();
+  });
+});
