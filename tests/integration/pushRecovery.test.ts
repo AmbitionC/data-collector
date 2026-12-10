@@ -18,8 +18,11 @@ describe('推送失败后能补推（对着真 git 仓库）', () => {
     const root = await temp.create('dc-push-recovery-');
     const remote = join(root, 'remote.git');
     const clone = join(root, 'clone');
-    git(root, 'init', '--bare', '-b', 'master', remote);
+    // 不用 `init -b`：本机 PATH 里的 git 2.15 不认识它。
+    git(root, 'init', '--bare', remote);
+    git(remote, 'symbolic-ref', 'HEAD', 'refs/heads/master');
     git(root, 'clone', remote, clone);
+    git(clone, 'symbolic-ref', 'HEAD', 'refs/heads/master');
     git(clone, 'config', 'user.email', 't@example.com');
     git(clone, 'config', 'user.name', 't');
     await writeFile(join(clone, 'README.md'), 'x\n');

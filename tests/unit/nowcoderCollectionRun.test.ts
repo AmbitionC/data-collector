@@ -1,0 +1,88 @@
+import { execFile } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+// @ts-expect-error plain script without types
+import { createRunMeter } from '../../scripts/codex-run-meter.mjs';
+
+const RUNNER = join(__dirname, '../../scripts/nowcoder-collection-run.mjs');
+let home: string, root: string, sessions: string;
+
+const folder = (at = new Date()) => join(sessions, String(at.getFullYear()), String(at.getMonth() + 1).padStart(2, '0'), String(at.getDate()).padStart(2, '0'));
+const meta = (id: string, parent?: string) => `${JSON.stringify({ type: 'session_meta', payload: { id, source: parent ? { subagent: { thread_spawn: { parent_thread_id: parent } } } : 'exec' } })}\n`;
+const used = (input: number, output = 0) => `${JSON.stringify({ type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: { input_tokens: input, cached_input_tokens: 1, output_tokens: output } } } })}\n`;
+const script = (name: string, body: string) => { const path = join(home, name); writeFileSync(path, body); chmodSync(path, 0o755); return path; };
+const cli = (requiresUser: boolean) => script('cli.cjs', `console.log(JSON.stringify({ requiresUser: ${requiresUser}, code: 'VERIFICATION', message: '需要验证' }));`);
+const codex = (body: string) => script('codex', `#!${process.execPath}
+const fs = require('node:fs'), say = value => process.stdout.write(JSON.stringify(value) + '\\n');
+fs.writeFileSync(${JSON.stringify(join(home, 'args.json'))}, JSON.stringify(process.argv.slice(2)));
+${body}`);
+const run = (env: Record<string, string> = {}) => new Promise<{ code: number; entry: Record<string, unknown> }>(resolve => {
+  execFile(process.execPath, [RUNNER], { env: {
+    HOME: home, NOWCODER_COLLECTION_ALERTS: 'off', NOWCODER_AUTOPILOT_DIR: root, NOWCODER_AUTOPILOT_CODEX: join(home, 'codex'), NOWCODER_COLLECTION_CLI: join(home, 'cli.cjs'),
+    NOWCODER_COLLECTION_SESSIONS_DIR: sessions, NOWCODER_COLLECTION_POLL_MS: '50', NOWCODER_COLLECTION_RETRY_MS: '', NOWCODER_COLLECTION_MAX_MS: '10000', ...env } },
+  error => resolve({ code: error ? Number(error.code) : 0, entry: JSON.parse(readFileSync(join(root, 'collection.log.jsonl'), 'utf8').trim().split('\n').at(-1)!) }));
+});
+
+beforeEach(() => {
+  home = mkdtempSync(join(tmpdir(), 'collection-run-')); root = join(home, 'pilot'); sessions = join(home, 'sessions');
+  for (const path of [root, folder(), join(home, 'code/data-collector')]) mkdirSync(path, { recursive: true });
+  writeFileSync(join(root, 'collection.prompt.md'), 'prompt');
+  cli(false);
+});
+afterEach(() => rmSync(home, { recursive: true, force: true }));
+
+describe('codex run meter', () => {
+  it('sums the run and its nested sub-agents, not other sessions, and follows a file as it grows', () => {
+    const meter = createRunMeter({ sessionsDir: sessions, startedAt: Date.now() - 1000 });
+    meter.setRoot('root');
+    expect(meter.read()).toBeUndefined();
+    writeFileSync(join(folder(), 'a.jsonl'), meta('root') + used(100, 5));
+    writeFileSync(join(folder(), 'b.jsonl'), meta('child', 'root') + used(30));
+    writeFileSync(join(folder(), 'c.jsonl'), meta('grandchild', 'child') + used(7));
+    writeFileSync(join(folder(), 'd.jsonl'), meta('someone-else') + used(9000));
+    expect(meter.read()).toMatchObject({ tokens: 142, sessions: 3 });
+    const next = used(200, 5);
+    writeFileSync(join(folder(), 'a.jsonl'), next.slice(0, 20), { flag: 'a' });
+    expect(meter.read()).toMatchObject({ tokens: 142 });
+    writeFileSync(join(folder(), 'a.jsonl'), next.slice(20), { flag: 'a' });
+    expect(meter.read()).toMatchObject({ tokens: 242 });
+  });
+});
+
+describe('nowcoder collection runner', () => {
+  it('stops a run that passes the token limit while it is still working', async () => {
+    codex(`say({ type: 'thread.started', thread_id: 'root' });
+fs.writeFileSync(${JSON.stringify(join(folder(), 'a.jsonl'))}, ${JSON.stringify(meta('root') + used(5000))});
+setInterval(() => {}, 1000);`);
+    const { code, entry } = await run({ NOWCODER_COLLECTION_MAX_TOKENS: '1000' });
+    expect(code).toBe(1);
+    expect(entry).toMatchObject({ outcome: 'token_limit', tokens: 5000 });
+    expect(JSON.parse(readFileSync(join(root, 'collection.usage.json'), 'utf8'))).toMatchObject({ wrapUp: true, hardLimit: 1000 });
+    expect(JSON.parse(readFileSync(join(home, 'args.json'), 'utf8'))).not.toContain('--ephemeral');
+  });
+
+  it('gives up early when usage cannot be read, and records usage when the time limit hits', async () => {
+    codex(`say({ type: 'thread.started', thread_id: 'root' }); setInterval(() => {}, 1000);`);
+    expect((await run({ NOWCODER_COLLECTION_UNMETERED_MS: '200' })).entry).toMatchObject({ outcome: 'usage_unreadable' });
+    writeFileSync(join(folder(), 'a.jsonl'), meta('root') + used(321));
+    expect((await run({ NOWCODER_COLLECTION_MAX_MS: '600' })).entry).toMatchObject({ outcome: 'time_limit', tokens: 321 });
+  });
+
+  it('keeps the reason a run failed', async () => {
+    codex(`say({ type: 'turn.failed', error: { message: 'stream disconnected' } }); process.exitCode = 1;`);
+    const { entry } = await run();
+    expect(entry).toMatchObject({ outcome: 'failed', code: 1 });
+    expect(entry.detail).toContain('stream disconnected');
+  });
+
+  it('never starts while only the user can lift a restriction, and stops when one appears', async () => {
+    cli(true); codex('process.exit(0);');
+    expect((await run()).entry).toMatchObject({ outcome: 'needs_user', tokens: 0 });
+    expect(existsSync(join(home, 'args.json'))).toBe(false);
+    cli(false);
+    codex(`fs.writeFileSync(${JSON.stringify(join(home, 'cli.cjs'))}, "console.log(JSON.stringify({ requiresUser: true, code: 'VERIFICATION', message: 'x' }))"); setInterval(() => {}, 1000);`);
+    expect((await run()).entry).toMatchObject({ outcome: 'needs_user', detail: 'VERIFICATION x' });
+  });
+});

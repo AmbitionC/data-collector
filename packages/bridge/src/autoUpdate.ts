@@ -85,7 +85,10 @@ export async function updateWorkspace(
   }
 
   // 工作区有未提交改动就完全不动——用户可能正在本地改东西。
-  const dirty = (await git('status', '--porcelain').catch(() => '')).trim();
+  // 源码目录外的未跟踪文件（笔记、样例）不参与构建，快进合并也不会覆盖它们，不该挡住更新：
+  // 2026-12-10 一个 docs/samples/ 让 0.4.127 一直装不上。
+  const dirty = (await git('status', '--porcelain').catch(() => '')).split('\n')
+    .some(line => line.trim() && !/^\?\? (?!packages\/|scripts\/)/.test(line));
   if (dirty) {
     return {
       changed: false,

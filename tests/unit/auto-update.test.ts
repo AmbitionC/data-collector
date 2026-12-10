@@ -89,6 +89,21 @@ describe('bridge auto update', () => {
     expect(target.ran).not.toContain('git fetch origin master');
   });
 
+  it('is not blocked by untracked notes, but is by untracked source', async () => {
+    const notes = host({
+      'git rev-parse HEAD': 'aaaaaaaaaaaabbbb\n',
+      'git status --porcelain': '?? docs/samples/\n',
+      'git fetch origin master': '',
+      'git rev-parse origin/master': 'aaaaaaaaaaaabbbb\n',
+    });
+    expect((await updateWorkspace(REPO, notes)).message).toBe('已是最新。');
+
+    for (const entry of ['?? packages/bridge/src/new.ts', '?? scripts/new.mjs', ' M docs/sinks.md']) {
+      const source = host({ 'git rev-parse HEAD': 'aaaaaaaaaaaabbbb\n', 'git status --porcelain': `?? docs/samples/\n${entry}\n` });
+      expect((await updateWorkspace(REPO, source)).message).toContain('未提交的改动');
+    }
+  });
+
   it('refuses to resolve a diverged branch on the user behalf', async () => {
     const target = host({
       ...AT_OLD,

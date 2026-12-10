@@ -1,22 +1,35 @@
 #!/usr/bin/env node
 // One interview-collection run in a fresh Codex session. It shares no context with
 // comments or articles: the only memory between runs is a small private handoff file.
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { appendFileSync, closeSync, existsSync, openSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync, writeSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { notifyUser } from '../packages/bridge/dist/autopilot/core.js';
+import { createRunMeter } from './codex-run-meter.mjs';
 
 const root = process.env.NOWCODER_AUTOPILOT_DIR ?? join(homedir(), '.data-collector/nowcoder-autopilot');
 const binary = process.env.NOWCODER_AUTOPILOT_CODEX ?? join(homedir(), '.local/bin/codex');
 const maxMs = Number(process.env.NOWCODER_COLLECTION_MAX_MS ?? 120 * 60_000);
-const maxTokens = Number(process.env.NOWCODER_COLLECTION_MAX_TOKENS ?? 80_000_000);
-const lock = join(root, 'collection.lock'), handoff = join(root, 'collection.handoff.md'), log = join(root, 'collection.log.jsonl');
+// Input (cached included) plus output, sub-agents included. Publishing runs used 11–21M in 2026-11/12; the session
+// reads usage.json and wraps up at the soft limit, the runner kills it at the hard one.
+const maxTokens = Number(process.env.NOWCODER_COLLECTION_MAX_TOKENS ?? 30_000_000);
+const softTokens = Number(process.env.NOWCODER_COLLECTION_SOFT_TOKENS ?? Math.round(maxTokens * 0.6));
+// Without a readable meter there is no token limit, so such a run gets a much shorter time limit instead.
+const unmeteredMs = Number(process.env.NOWCODER_COLLECTION_UNMETERED_MS ?? 30 * 60_000);
+const pollMs = Number(process.env.NOWCODER_COLLECTION_POLL_MS ?? 15_000);
+const sessionsDir = process.env.NOWCODER_COLLECTION_SESSIONS_DIR ?? join(process.env.CODEX_HOME ?? join(homedir(), '.codex'), 'sessions');
+const collectorCli = process.env.NOWCODER_COLLECTION_CLI ?? join(homedir(), 'code/data-collector/packages/bridge/dist/cli.js');
+const lock = join(root, 'collection.lock'), handoff = join(root, 'collection.handoff.md'), log = join(root, 'collection.log.jsonl'), usageFile = join(root, 'collection.usage.json');
 const record = entry => appendFileSync(log, `${JSON.stringify({ at: new Date().toISOString(), ...entry })}\n`, { mode: 0o600 });
 
 if (existsSync(lock) && Date.now() - statSync(lock).mtimeMs < maxMs + 10 * 60_000) { record({ outcome: 'already_running' }); process.exit(0); }
 rmSync(lock, { force: true });
 const fd = openSync(lock, 'wx', 0o600); writeSync(fd, String(process.pid)); closeSync(fd);
+
+// Verification, login or access restrictions only the user can lift: never start on one, stop when one appears.
+const userBlock = () => new Promise(resolve => execFile(process.execPath, [collectorCli, 'nowcoder', 'ops', 'recovery'], { timeout: 30_000 }, (_error, stdout) => {
+  try { const state = JSON.parse(stdout); resolve(state.requiresUser === true ? `${state.code} ${state.message}` : undefined); } catch { resolve(undefined); }
+}));
 
 const previous = existsSync(handoff) ? readFileSync(handoff, 'utf8').slice(0, 4000) : '（首次运行，没有交接）';
 const prompt = `${readFileSync(join(root, 'collection.prompt.md'), 'utf8')}\n\n<previous_handoff>\n${previous}\n</previous_handoff>`;
@@ -26,30 +39,52 @@ const quickFailureMs = 10 * 60_000;
 const retryDelays = (process.env.NOWCODER_COLLECTION_RETRY_MS ?? '300000,600000,1200000,1800000').split(',').map(Number);
 const attemptRun = () => new Promise(resolve => {
 const started = Date.now();
-let tokens = 0, stopped;
-const child = spawn(binary, ['exec', '--ephemeral', '--skip-git-repo-check', '--sandbox', 'danger-full-access', '--cd', join(homedir(), 'code/data-collector'), '-c', 'model_reasoning_effort="high"', '--json', '-'], { stdio: ['pipe', 'pipe', 'ignore'], detached: true });
+let tokens = 0, usage, stopped, errors = '', blocked;
+const meter = createRunMeter({ sessionsDir, startedAt: started });
+const child = spawn(binary, ['exec', '--skip-git-repo-check', '--sandbox', 'danger-full-access', '--cd', join(homedir(), 'code/data-collector'), '-c', 'model_reasoning_effort="high"',
+  // Every model call re-reads the whole context (window 475k), so compact early: this is what a long run costs.
+  '-c', `model_auto_compact_token_limit=${process.env.NOWCODER_COLLECTION_COMPACT_TOKENS ?? 150_000}`, '--json', '-'], { stdio: ['pipe', 'pipe', 'pipe'], detached: true });
 // Signal the whole group: a surviving grandchild would otherwise keep stdout open and wedge this run.
 const killGroup = signal => { try { process.kill(-child.pid, signal); } catch { /* already gone */ } };
 const stop = reason => { stopped ??= reason; killGroup('SIGTERM'); setTimeout(() => killGroup('SIGKILL'), 10_000).unref(); };
 const timer = setTimeout(() => stop('time_limit'), maxMs);
+const measure = () => {
+  usage = meter.read() ?? usage;
+  if (usage) tokens = Math.max(tokens, usage.tokens);
+  writeFileSync(usageFile, `${JSON.stringify({ at: new Date().toISOString(), tokens, softLimit: softTokens, hardLimit: maxTokens, elapsedMinutes: Math.round((Date.now() - started) / 60_000), wrapUp: tokens >= softTokens })}\n`, { mode: 0o600 });
+  if (tokens > maxTokens) stop('token_limit');
+  else if (!usage && Date.now() - started > unmeteredMs) stop('usage_unreadable');
+};
+measure();
+const meterTimer = setInterval(measure, pollMs);
+const blockTimer = setInterval(() => void userBlock().then(reason => { if (reason && !stopped) { blocked = reason; stop('needs_user'); } }), pollMs * 4);
+child.stderr.on('data', chunk => { errors = (errors + chunk).slice(-2000); });
 let pending = '';
 child.stdout.on('data', chunk => {
   const lines = (pending + chunk).split('\n'); pending = lines.pop();
   for (const line of lines) {
-    try { const event = JSON.parse(line); if (event.type === 'turn.completed') tokens += (event.usage?.input_tokens ?? 0) + (event.usage?.output_tokens ?? 0); } catch { continue; }
-    if (tokens > maxTokens) stop('token_limit');
+    let event; try { event = JSON.parse(line); } catch { continue; }
+    if (event.type === 'thread.started') meter.setRoot(event.thread_id);
+    if (event.type === 'turn.completed') tokens = Math.max(tokens, (event.usage?.input_tokens ?? 0) + (event.usage?.output_tokens ?? 0));
+    if (event.type === 'turn.failed' || event.type === 'error') errors = `${errors}\n${event.error?.message ?? event.message ?? ''}`.slice(-2000);
   }
 });
+child.stdin.on('error', () => undefined);
 child.stdin.end(prompt);
-child.on('error', error => { clearTimeout(timer); resolve({ outcome: 'failed', code: null, tokens, elapsedMs: Date.now() - started, detail: error.message }); });
+const finish = () => { clearTimeout(timer); clearInterval(meterTimer); clearInterval(blockTimer); };
+child.on('error', error => { finish(); resolve({ outcome: 'failed', code: null, tokens, elapsedMs: Date.now() - started, detail: error.message }); });
 child.on('exit', code => {
-  clearTimeout(timer); killGroup('SIGKILL');
-  resolve({ outcome: stopped ?? (code === 0 ? 'finished' : 'failed'), code, tokens, elapsedMs: Date.now() - started });
+  finish(); killGroup('SIGKILL'); measure();
+  const outcome = stopped ?? (code === 0 ? 'finished' : 'failed');
+  resolve({ outcome, code, tokens, ...(usage ? { cachedTokens: usage.cached, sessions: usage.sessions } : {}), elapsedMs: Date.now() - started,
+    ...(blocked ? { detail: blocked } : outcome === 'failed' && errors.trim() ? { detail: errors.trim().slice(-600) } : {}) });
 });
 });
 
 let result;
-for (let attempt = 0; ; attempt++) {
+const blockedBefore = await userBlock();
+if (blockedBefore) { result = { outcome: 'needs_user', code: null, tokens: 0, elapsedMs: 0, detail: blockedBefore }; record(result); }
+else for (let attempt = 0; ; attempt++) {
   utimesSync(lock, new Date(), new Date());
   result = await attemptRun();
   record({ ...result, attempt });
@@ -60,6 +95,11 @@ rmSync(lock, { force: true });
 // The session marks anything only the user can unblock with a 需要用户： line; alert once per distinct line.
 const need = (existsSync(handoff) ? readFileSync(handoff, 'utf8') : '').split('\n').find(line => line.startsWith('需要用户：'));
 const lastPath = join(root, 'collection.alerted.txt'), last = existsSync(lastPath) ? readFileSync(lastPath, 'utf8') : '';
-const alert = need && need !== last ? need : result.outcome !== 'finished' ? `面经采集本轮异常结束：${result.outcome}` : undefined;
-if (alert) { await notifyUser(join(homedir(), '.data-collector'))(alert).catch(() => undefined); if (need) writeFileSync(lastPath, need, { mode: 0o600 }); }
+const millions = `${(result.tokens / 1e6).toFixed(0)}M`;
+const why = { token_limit: `token 到上限（${millions}），已停止，下轮按交接继续`, usage_unreadable: '读不到 token 用量，已提前停止', time_limit: `到时限（用量 ${millions}），下轮按交接继续`,
+  needs_user: `牛客需要你本人处理，已停止采集：${result.detail}`, failed: `failed${result.detail ? `：${result.detail.split('\n').at(-1).slice(0, 160)}` : ''}` }[result.outcome];
+const alert = need && need !== last ? need : result.outcome !== 'finished' ? `面经采集本轮异常结束：${why ?? result.outcome}` : undefined;
+if (alert) {
+  if (process.env.NOWCODER_COLLECTION_ALERTS !== 'off') await import('../packages/bridge/dist/autopilot/core.js').then(({ notifyUser }) => notifyUser(join(homedir(), '.data-collector'))(alert)).catch(() => undefined);
+  if (need) writeFileSync(lastPath, need, { mode: 0o600 }); }
 process.exit(result.outcome === 'finished' ? 0 : 1);
