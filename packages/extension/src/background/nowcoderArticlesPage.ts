@@ -198,33 +198,52 @@ export async function runNowcoderArticlePage(action: ArticlePageAction): Promise
       title.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, inputType: 'insertText', data: action.title }));
     }
     const beforeBody = guard(); if (beforeBody) return beforeBody;
+    // 2026-12-10 owner: the whole body used to go in as one insertText, so Nowcoder stored a single <p> holding raw
+    // newlines and phones showed one wall of text. Every non-empty line must be its own editor paragraph.
+    const paragraphs = action.body.split(/\r?\n/u).map(normalized).filter(Boolean);
+    const elements = () => [...body.children].filter(node => node.getAttribute('data-slate-node') === 'element');
+    const blocks = () => elements().map(node => normalized(text(node)));
+    const laidOut = () => { const found = blocks(); return found.length === paragraphs.length && found.every((value, index) => value === paragraphs[index]); };
     if (!normalized(text(body))) {
       body.focus();
       // Same supported Slate input path as the existing comment composer: a
       // cancelled beforeinput owns the model update and must not insert twice.
-      const selection = window.getSelection(), range = document.createRange();
-      const leaf = body.querySelector('[data-slate-zero-width]') ?? body.querySelector('[data-slate-leaf]');
-      const point = leaf?.firstChild;
-      if (point?.nodeType === Node.TEXT_NODE) range.setStart(point, point.textContent?.length ?? 0);
-      else range.selectNodeContents(body);
-      range.collapse(false); selection?.removeAllRanges(); selection?.addRange(range);
-      const targetRanges = typeof StaticRange === 'function' ? [new StaticRange(range)] : [];
-      const event = new InputEvent('beforeinput', { bubbles: true, composed: true, cancelable: true, inputType: 'insertText', data: action.body, targetRanges });
-      const browserEdit = body.dispatchEvent(event);
-      if (browserEdit) {
-        if (typeof document.execCommand !== 'function' || !document.execCommand('insertText', false, action.body)) return attention('COMPOSER_REJECTED', '正文编辑器未接受文本输入，未点击发送');
-        body.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, inputType: 'insertText', data: action.body }));
+      const input = (inputType: 'insertText' | 'insertParagraph', data: string | null) => {
+        const selection = window.getSelection(), range = document.createRange();
+        const last = elements().at(-1) ?? body, leaves = [...last.querySelectorAll('[data-slate-zero-width],[data-slate-string]')];
+        const point = (leaves.at(-1) ?? last.querySelector('[data-slate-leaf]'))?.firstChild;
+        if (point?.nodeType === Node.TEXT_NODE) range.setStart(point, point.textContent?.length ?? 0);
+        else range.selectNodeContents(body);
+        range.collapse(false); selection?.removeAllRanges(); selection?.addRange(range);
+        const targetRanges = typeof StaticRange === 'function' ? [new StaticRange(range)] : [];
+        return !body.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, composed: true, cancelable: true, inputType, data, targetRanges }));
+      };
+      // The editor re-renders in a microtask; timers are only the fallback because hidden tabs throttle them.
+      const rendered = async (ready: () => boolean) => {
+        for (let turn = 0; turn < 50 && !ready(); turn++) await Promise.resolve();
+        return ready() ? undefined : waitFor(ready, 2000);
+      };
+      const lines = action.body.split(/\r?\n/u).map(line => line.trim()).filter(line => normalized(line));
+      for (const [index, line] of lines.entries()) {
+        if (index) {
+          if (!input('insertParagraph', null)) return attention('COMPOSER_REJECTED', '正文编辑器未接受分段，未点击发送');
+          const split = await rendered(() => elements().length === index + 1); if (split) return split;
+        }
+        if (!input('insertText', line)) return attention('COMPOSER_REJECTED', '正文编辑器未接受文本输入，未点击发送');
+        const typed = await rendered(() => blocks()[index] === paragraphs[index]); if (typed) return typed;
+        if (elements().length !== index + 1 || blocks()[index] !== paragraphs[index]) return attention('COMPOSER_LAYOUT', '正文没有按段落写入编辑器，未点击发送');
       }
     }
     const enabled = () => button.getAttribute('aria-disabled') !== 'true' && !(button as HTMLButtonElement).disabled && !button.hasAttribute('disabled')
       && !button.classList.contains('disabled') && !button.classList.contains('is-disabled');
-    const echo = () => normalized(title.value) === normalized(action.title) && normalized(text(body)) === normalized(action.body) && enabled();
+    const echo = () => normalized(title.value) === normalized(action.title) && normalized(text(body)) === normalized(action.body) && laidOut() && enabled();
     const echoed = await waitFor(() => echo() || canonical(location.href) !== editorUrl, 3000); if (echoed) return echoed;
     diagnostics.beforeSubmitAt = new Date().toISOString();
     const boundary = guard(); if (boundary) return boundary;
     if (canonical(location.href) !== editorUrl) return attention('SOURCE_MISMATCH', '输入期间页面离开文章编辑器，未点击发送');
     const current = composer();
     if (!title.isConnected || !body.isConnected || !button.isConnected || current.title !== title || current.body !== body || current.button !== button || !visible(button)) return attention('COMPOSER_UNAVAILABLE', '输入期间编辑器或发布按钮发生变化，未点击发送');
+    if (normalized(text(body)) === normalized(action.body) && !laidOut()) return attention('COMPOSER_LAYOUT', '编辑器里的段落与草稿不一致，未点击发送');
     if (!echo()) return attention('COMPOSER_REJECTED', '编辑器未完整接受标题和正文，未点击发送');
     if (!accountMatches()) return attention('ACCOUNT_MISMATCH', '输入期间编辑器账号发生变化，未点击发送');
     if (action.kind === 'article-prepare') return { kind: 'article-prepared', diagnostics };

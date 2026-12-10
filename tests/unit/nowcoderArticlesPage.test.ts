@@ -17,6 +17,21 @@ function editor() {
   vi.stubGlobal('location', new URL(editorUrl)); document.title = '写文章 - 牛客网';
   document.body.innerHTML = '<div class="nc-nav-header-profile" hidden><div class="name"><a href="/users/544222414">本人</a></div></div><main><input placeholder="请输入标题" maxlength="50"><span>0/50</span><div id="nc-e-textarea-1" contenteditable="true"><p data-slate-node="element"><span data-slate-leaf="true"><span data-slate-zero-width="n">\ufeff<br></span></span></p></div><footer><button>发布</button><button>存草稿</button><button>MD编辑器</button></footer></main>';
 }
+/** Behaves like the live editor (checked 2026-12-10): one <p data-slate-node="element"> per paragraph, rendered in a microtask. */
+function slate(options: { splits?: boolean; transform?: (text: string) => string } = {}) {
+  const content = document.querySelector<HTMLElement>('[contenteditable]')!, model = [''], events: string[] = [];
+  content.addEventListener('beforeinput', raw => {
+    const event = raw as InputEvent; event.preventDefault(); events.push(event.inputType);
+    if (event.inputType === 'insertParagraph') { if (options.splits !== false) model.push(''); }
+    else model[model.length - 1] += (options.transform ?? (text => text))(event.data ?? '');
+    void Promise.resolve().then(() => draft(model));
+  });
+  return { content, model, events };
+}
+function draft(paragraphs: string[]) {
+  document.querySelector('[contenteditable]')!.innerHTML = paragraphs.map(() => '<p data-slate-node="element"><span data-slate-leaf="true"><span data-slate-string="true"></span></span></p>').join('');
+  document.querySelectorAll('[data-slate-string]').forEach((node, index) => { node.textContent = paragraphs[index]!; });
+}
 function detail(author = '544222414', content = publish.body, title = publish.title) {
   vi.stubGlobal('location', new URL(postUrl)); document.title = `${title} - 牛客网`;
   document.body.innerHTML = '<main class="feed-detail"><h1></h1><div class="user-nickname"><a></a></div><div class="feed-content-text"></div></main>';
@@ -67,35 +82,34 @@ describe('Nowcoder article DOM adapter', () => {
     expect(result).toMatchObject({ kind: 'attention', code: 'VERIFICATION_REQUIRED', diagnostics: { verificationObservedAt: expect.any(String) } });
   });
   it('uses the native title input and cancelled Slate beforeinput model, then clicks publish once', async () => {
-    editor(); const content = document.querySelector<HTMLElement>('[contenteditable]')!, button = document.querySelector('button')!;
-    let model = '', clicks = 0, titleInput = '';
+    editor(); const { model, events } = slate(), button = document.querySelector('button')!;
+    let clicks = 0, titleInput = '';
     document.querySelector('input')!.addEventListener('input', event => { titleInput = (event.target as HTMLInputElement).value; });
-    content.addEventListener('beforeinput', event => { event.preventDefault(); model = (event as InputEvent).data ?? ''; content.textContent = model; });
     button.addEventListener('click', () => { clicks++; document.body.insertAdjacentHTML('beforeend', '<div role="dialog"><button>发布</button></div>'); });
     expect(await run(publish)).toMatchObject({ kind: 'article-clicked', diagnostics: { beforeSubmitAt: expect.any(String), submitClickedAt: expect.any(String) } });
-    expect(titleInput).toBe(publish.title); expect(model).toBe(publish.body); expect(clicks).toBe(1);
+    expect(titleInput).toBe(publish.title); expect(model).toEqual(['备考题单', '完整正文，包含 agent-journey.cn']); expect(events).toEqual(['insertText', 'insertParagraph', 'insertText']); expect(clicks).toBe(1);
     expect(document.execCommand).not.toHaveBeenCalled();
   });
   it('prepares a complete editor echo without clicking a publishing button', async () => {
-    editor(); const clicks = vi.fn(); document.querySelector('button')!.addEventListener('click', clicks);
+    editor(); slate(); const clicks = vi.fn(); document.querySelector('button')!.addEventListener('click', clicks);
     expect(await run({ ...publish, kind: 'article-prepare' } as any)).toMatchObject({ kind: 'article-prepared' });
     expect(document.querySelector('input')!.value).toBe(publish.title); expect(clicks).not.toHaveBeenCalled();
   });
   it('stops before the final click if the editor account changes during input', async () => {
-    editor(); const clicks = vi.fn(); document.querySelector('button')!.addEventListener('click', clicks);
+    editor(); slate(); const clicks = vi.fn(); document.querySelector('button')!.addEventListener('click', clicks);
     document.querySelector('input')!.addEventListener('input', () => document.querySelector('.name a')!.setAttribute('href', '/users/154061340'));
     expect(await run(publish)).toMatchObject({ kind: 'attention', code: 'ACCOUNT_MISMATCH', submission: 'not_attempted' });
     expect(clicks).not.toHaveBeenCalled();
   });
   it('ignores the observed global header publish dropdown while using the editor native publish button', async () => {
-    editor(); document.body.insertAdjacentHTML('afterbegin', '<header class="nc-header-create"><a role="button" class="el-dropdown-selfdefine">发布</a></header>');
+    editor(); slate(); document.body.insertAdjacentHTML('afterbegin', '<header class="nc-header-create"><a role="button" class="el-dropdown-selfdefine">发布</a></header>');
     const headerClick = vi.fn(); document.querySelector('header a')!.addEventListener('click', headerClick);
     expect(await run(publish)).toMatchObject({ kind: 'article-clicked' });
     expect(headerClick).not.toHaveBeenCalled();
   });
   it('ignores Slate placeholder text as well as zero-width leaves when checking for an existing draft', async () => {
-    editor(); document.querySelector('[contenteditable]')!.insertAdjacentHTML('afterbegin', '<span data-slate-placeholder="true" contenteditable="false">开始输入正文</span>');
-    Object.defineProperty(document.querySelector('[contenteditable]')!, 'innerText', { configurable: true, get() { return this.textContent; } });
+    editor(); slate(); document.querySelector('[contenteditable]')!.insertAdjacentHTML('afterbegin', '<span data-slate-placeholder="true" contenteditable="false">开始输入正文</span>');
+    Object.defineProperty(document.querySelector('[contenteditable]')!, 'innerText', { configurable: true, get() { return [...this.children].map((node: Element) => node.textContent).join('\n'); } });
     expect(await run(publish)).toMatchObject({ kind: 'article-clicked' });
   });
   it.each(['title', 'body'] as const)('does not alter or submit an existing different %s draft', async field => {
@@ -106,7 +120,7 @@ describe('Nowcoder article DOM adapter', () => {
     expect([title.value, body.textContent]).toEqual(original); expect(clicks).not.toHaveBeenCalled();
   });
   it('submits an exactly matching draft without inserting the body again', async () => {
-    editor(); document.querySelector('input')!.value = publish.title; document.querySelector<HTMLElement>('[contenteditable]')!.textContent = publish.body;
+    editor(); document.querySelector('input')!.value = publish.title; draft(publish.body.split('\n'));
     expect(await run(publish)).toMatchObject({ kind: 'article-clicked' }); expect(document.execCommand).not.toHaveBeenCalled();
   });
   it('requires a compilation disclosure before writing a compiled article', async () => {
@@ -115,18 +129,35 @@ describe('Nowcoder article DOM adapter', () => {
     expect(document.querySelector('input')!.value).toBe(''); expect(click).not.toHaveBeenCalled();
   });
   it('does not accept a partial body echo or a disabled submit button', async () => {
-    editor(); const content = document.querySelector<HTMLElement>('[contenteditable]')!, button = document.querySelector('button')!;
-    content.addEventListener('beforeinput', event => { event.preventDefault(); content.textContent = '备考题单'; }); button.disabled = true;
+    editor(); const button = document.querySelector('button')!;
+    slate({ transform: () => '备考' }); button.disabled = true;
     const click = vi.fn(); button.addEventListener('click', click);
+    expect(await run(publish)).toMatchObject({ kind: 'attention', code: 'COMPOSER_LAYOUT', submission: 'not_attempted' }); expect(click).not.toHaveBeenCalled();
+  });
+  it('does not submit while the publish button stays disabled', async () => {
+    editor(); slate(); const button = document.querySelector('button')!, click = vi.fn(); button.disabled = true; button.addEventListener('click', click);
     expect(await run(publish)).toMatchObject({ kind: 'attention', code: 'COMPOSER_REJECTED', submission: 'not_attempted' }); expect(click).not.toHaveBeenCalled();
   });
+  it('writes each non-empty line as its own paragraph and drops blank lines (2026-12-10 owner: phones showed one wall of text)', async () => {
+    editor(); const { model } = slate();
+    expect(await run({ ...publish, body: '备考开头\n\n1、第一题？\n\n回答一\n回答二\n\n\n结尾' })).toMatchObject({ kind: 'article-clicked' });
+    expect(model).toEqual(['备考开头', '1、第一题？', '回答一', '回答二', '结尾']);
+  });
+  it('never publishes a body whose paragraphs were merged, whether typed now or already in the draft', async () => {
+    const click = vi.fn();
+    editor(); slate({ splits: false }); document.querySelector('button')!.addEventListener('click', click);
+    expect(await run(publish)).toMatchObject({ kind: 'attention', code: 'COMPOSER_LAYOUT', submission: 'not_attempted' });
+    editor(); document.querySelector('input')!.value = publish.title; draft([publish.body]); document.querySelector('button')!.addEventListener('click', click);
+    expect(await run(publish)).toMatchObject({ kind: 'attention', code: 'COMPOSER_LAYOUT', submission: 'not_attempted' });
+    expect(click).not.toHaveBeenCalled();
+  });
   it('stops for verification during an asynchronous composer echo wait', async () => {
-    editor(); document.querySelector('button')!.disabled = true;
+    editor(); slate(); document.querySelector('button')!.disabled = true;
     setTimeout(() => document.body.insertAdjacentHTML('beforeend', '<div class="captcha-modal">验证</div>'), 150);
     expect(await run(publish)).toMatchObject({ kind: 'attention', code: 'VERIFICATION_REQUIRED', submission: 'not_attempted', diagnostics: { verificationObservedAt: expect.any(String) } });
   });
   it('reports a challenge after the one click as uncertain without any second confirmation click', async () => {
-    editor(); let clicks = 0;
+    editor(); slate(); let clicks = 0;
     document.querySelector('button')!.addEventListener('click', () => { clicks++; document.body.insertAdjacentHTML('beforeend', '<div class="captcha-modal">验证</div>'); });
     expect(await run(publish)).toMatchObject({ kind: 'attention', code: 'VERIFICATION_REQUIRED', submission: 'uncertain', diagnostics: { submitClickedAt: expect.any(String), verificationObservedAt: expect.any(String) } }); expect(clicks).toBe(1);
   });
@@ -136,7 +167,7 @@ describe('Nowcoder article DOM adapter', () => {
     expect(document.querySelector('input')!.value).toBe('');
   });
   it('checks navigation again after an asynchronous Slate model update before clicking', async () => {
-    editor(); const button = document.querySelector('button')!, clicks = vi.fn(); button.disabled = true; button.addEventListener('click', clicks);
+    editor(); slate(); const button = document.querySelector('button')!, clicks = vi.fn(); button.disabled = true; button.addEventListener('click', clicks);
     setTimeout(() => { button.disabled = false; vi.stubGlobal('location', new URL('https://www.nowcoder.com/discuss/999999')); }, 150);
     expect(await run(publish)).toMatchObject({ kind: 'attention', code: 'SOURCE_MISMATCH', submission: 'not_attempted' }); expect(clicks).not.toHaveBeenCalled();
   });
