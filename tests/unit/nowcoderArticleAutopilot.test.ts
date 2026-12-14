@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { articleRejection, articleTick, dataRejection, currentSlot, extractQuestions, initialArticleState, nextForm, pickSources, remember, repetition, type ArticleDeps, type GeneratedArticle, type Leaf } from '../../packages/bridge/src/articles/autopilot.js';
+import { articleRejection, articleTick, dataRejection, currentSlot, extractQuestions, initialArticleState, isSoeDay, nextForm, pickSoeQuestions, pickSources, remember, repetition, soeModuleLines, soeRejection, type ArticleDeps, type GeneratedArticle, type Leaf, type SoePaper, type SoeQuestion } from '../../packages/bridge/src/articles/autopilot.js';
 
 const AM = Date.parse('2026-11-07T02:40:00.000Z'); // 10:40 Shanghai
 const body = `今晚拿这场的题自己模拟练习一遍，下面是我挑的几题。\n\n1. 队列不一致怎么定位？\n\n${'先画时间线，再看消息和状态。'.repeat(30)}`;
@@ -209,5 +209,51 @@ describe('watchdog (12-01/12-03/12-04: killed silently right after sending)', ()
     await recordWatchdog(dir, true, notify);
     expect(JSON.parse(await readFile(join(dir, 'nowcoder-autopilot', 'articles.log.jsonl'), 'utf8'))).toMatchObject({ outcome: 'technical_failure', detail: 'watchdog' });
     expect(notify).toHaveBeenCalledOnce();
+  });
+});
+
+describe('央国企 posts (2026-12-14 owner: reach the 国央企 audience already on nowcoder)', () => {
+  const TUE_AM = Date.parse('2026-12-15T02:40:00.000Z'); // Tuesday 10:40 Shanghai
+  const paper: SoePaper = { slug: 'icbc', short: '工商银行', count: 141, modules: { 常识判断: { 常识: { 政治时政: 14, 法律: 5 } }, 专业知识: { 专业知识: { 经济金融: 40, 计算机: 12 } } } };
+  const q = (id: string, module: string, stem: string, extra: Partial<SoeQuestion> = {}): SoeQuestion => ({ id, module, type: module, point: 'p', stem, options: { A: '甲', B: '乙', C: '丙', D: '丁' }, material: null, figs: [], ...extra });
+  const bank = [q('icbc-001', '常识判断', '下列哪项属于宪法规定的公民基本权利（ ）'), q('icbc-002', '专业知识', '商业银行最主要的资金来源是（ ）'), q('icbc-003', '专业知识', 'TCP 协议工作在网络模型的哪一层（ ）'),
+    q('icbc-004', '数量关系', '材料中，哪一数据是先验概率（ ）', { material: 'icbc-m5' }), q('icbc-005', '言语理解', '依次填入画横线部分最恰当的一项是（ ）')];
+  const soeBody = `这两天在刷工商银行的汇编卷，最大的感觉是专业知识占得比我想的多。\n\n专业知识 52 题，经济金融就有 40，常识判断 19 题，计算机 12 道。\n\n1. 下列哪项属于宪法规定的公民基本权利（ ）\nA. 甲 B. 乙 C. 丙 D. 丁\n\n2. 商业银行最主要的资金来源是（ ）\nA. 甲 B. 乙 C. 丙 D. 丁\n\n3. TCP 协议工作在网络模型的哪一层（ ）\nA. 甲 B. 乙 C. 丙 D. 丁\n\n${'第二题看着简单，但很容易把存款和借款混在一起，选之前先想清楚负债端到底靠什么。'.repeat(5)}\n\n这家的题我整理在 agent-journey.cn 上可以按模块刷。答案先不放，评论区对一下。`;
+  const soeArticle: GeneratedArticle = { decision: 'write', title: '工商银行笔试到底考些什么', body: soeBody, notes: '' };
+  const numbers = new Set(['141', '14', '5', '40', '12', '19', '52']);
+  it('runs only on Tuesday and Friday mornings', () => {
+    expect(isSoeDay(TUE_AM)).toBe(true); expect(isSoeDay(TUE_AM + 86_400_000)).toBe(false); expect(isSoeDay(TUE_AM + 3 * 86_400_000)).toBe(true);
+  });
+  it('keeps stand-alone questions only and spreads them over modules', () => {
+    const picked = pickSoeQuestions(bank);
+    expect(picked.map(x => x.id)).not.toContain('icbc-004');
+    expect(picked.slice(0, 3).map(x => x.module)).toEqual(['常识判断', '专业知识', '言语理解']);
+  });
+  it('lists module counts that the post may quote', () => {
+    expect(soeModuleLines(paper)).toEqual(['专业知识 52 题：经济金融 40、计算机 12', '常识判断 19 题：政治时政 14、法律 5']);
+  });
+  it('accepts a grounded post and rejects real-exam claims, invented numbers, extra links and missing questions', () => {
+    expect(soeRejection(soeArticle, paper, bank, numbers)).toBeUndefined();
+    expect(soeRejection({ ...soeArticle, title: '农行笔试考什么' }, paper, bank, numbers)).toBe('title');
+    expect(soeRejection({ ...soeArticle, body: soeBody.replace('汇编卷', '真题') }, paper, bank, numbers)).toBe('called-real-exam');
+    expect(soeRejection({ ...soeArticle, body: soeBody.replace('40', '45') }, paper, bank, numbers)).toBe('unbacked-number');
+    expect(soeRejection({ ...soeArticle, body: `${soeBody}\n\n再说一次 agent-journey.cn` }, paper, bank, numbers)).toBe('domain-repeated');
+    expect(soeRejection({ ...soeArticle, body: soeBody.replace('TCP 协议工作在网络模型的哪一层', '这题我就不抄了') }, paper, bank, numbers)).toBe('missing-questions');
+    expect(soeRejection({ ...soeArticle, body: soeBody.replace('这两天在刷', '我去年考过') }, paper, bank, numbers)).toBe('invented-experience');
+  });
+  it('writes the Tuesday morning post from the bank, then rotates to another paper', async () => {
+    const { deps, calls } = harness(); deps.now = () => TUE_AM; deps.generate = async () => ({ value: soeArticle });
+    deps.soe = { papers: async () => [paper, { ...paper, slug: 'abc', short: '农业银行', count: 108 }], questions: async () => bank };
+    const state = initialArticleState();
+    expect(await run(state, deps)).toMatchObject({ outcome: 'published', kind: 'soe', paper: 'icbc' });
+    expect(state.soeUsed).toEqual(['icbc']); expect(state.recent?.at(-1)?.kind).toBe('soe');
+    expect(calls.filter(([p]) => p.endsWith('/publish'))).toHaveLength(1);
+  });
+  it('falls back to the interview post when the bank cannot be read, and leaves other days alone', async () => {
+    const { deps } = harness(); deps.now = () => TUE_AM; deps.soe = { papers: async () => { throw new Error('down'); }, questions: async () => [] };
+    const fallback = await run(initialArticleState(), deps);
+    expect(fallback.outcome).toBe('published'); expect(fallback.kind).toBeUndefined();
+    const other = harness(); other.deps.now = () => TUE_AM + 86_400_000; const papers = vi.fn(async () => [paper]); other.deps.soe = { papers, questions: async () => bank };
+    await run(initialArticleState(), other.deps); expect(papers).not.toHaveBeenCalled();
   });
 });
