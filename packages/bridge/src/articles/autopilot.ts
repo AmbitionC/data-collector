@@ -478,8 +478,8 @@ export async function seedRecent(state: ArticleState, dir: string): Promise<void
 export async function runArticleAutopilot(input: { configDir: string; live: boolean; api: ArticleDeps['api'] }): Promise<Record<string, unknown>> {
   // Data posts go live only after the user approves samples: <config>/nowcoder-autopilot/articles.data.json = {"enabled":true}.
   const dataEnabled = process.env.NOWCODER_ARTICLE_KIND === 'data' || await readFile(join(input.configDir, 'nowcoder-autopilot', 'articles.data.json'), 'utf8').then(raw => (JSON.parse(raw) as { enabled?: boolean }).enabled === true, () => false);
-  // 央国企 posts are on unless <config>/nowcoder-autopilot/articles.soe.json = {"enabled":false} (2026-12-14 owner wants this channel).
-  const soeEnabled = process.env.NOWCODER_ARTICLE_KIND === 'soe' || await readFile(join(input.configDir, 'nowcoder-autopilot', 'articles.soe.json'), 'utf8').then(raw => (JSON.parse(raw) as { enabled?: boolean }).enabled !== false, () => true);
+  // 2026-12-16 owner: 「央国企的没必要往牛客发，牛客上找这个方向的人不多」. Off unless articles.soe.json = {"enabled":true}.
+  const soeEnabled = process.env.NOWCODER_ARTICLE_KIND === 'soe' || await readFile(join(input.configDir, 'nowcoder-autopilot', 'articles.soe.json'), 'utf8').then(raw => (JSON.parse(raw) as { enabled?: boolean }).enabled === true, () => false);
   // NOWCODER_ARTICLE_MANUAL=1 publishes one article right now (2026-11-11 user: "数据贴现在就发").
   const manual = process.env.NOWCODER_ARTICLE_MANUAL === '1' ? (() => { const at = new Date(Date.now() + 8 * 3_600_000).toISOString(); return { day: at.slice(0, 10), slot: 'pm' as const, id: `${at.slice(0, 10)}-manual-${at.slice(11, 16).replace(':', '')}` }; })() : undefined;
   const deps: ArticleDeps = { api: input.api, now: Date.now, online, hotSamples: () => fetchHotPostSamples(),

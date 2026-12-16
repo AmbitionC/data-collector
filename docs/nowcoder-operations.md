@@ -189,7 +189,9 @@ Bridge 的传输异常另存 `failure.stage: transport` 和脱敏原始原因，
 
 状态文件里 `waiting` 记录本时段在等什么，`notified` 里 `wait-*` / `missed-*` 保证每个时段每类告警只发一次。
 
-## 央国企笔试帖（v0.4.130，2026-12-14 owner 渠道调研）
+## 央国企笔试帖（v0.4.130，2026-12-14 owner 渠道调研；v0.4.131 起默认关闭）
+
+**2026-12-16 owner：「央国企的没必要往牛客发，牛客上找这个方向的人不多」。** 0.4.131 起默认不发，只有 `articles.soe.json` 写 `{"enabled":true}` 才开。下面是开启时的行为。
 
 央国企、银行科技岗的人已经在牛客「国央企笔面经互助」「银行笔试」话题里。每周二、周五的上午时段改写一篇央国企笔试帖，其余上午照旧写面经帖，傍晚不变，所以仍是每天两帖。
 
@@ -197,7 +199,7 @@ Bridge 的传输异常另存 `failure.stage: transport` 和脱敏原始原因，
 - 挑没有材料、没有配图的单题，按模块分散给模型；帖子须原样照抄至少 3 道、不公布答案、请评论区对答案。
 - 硬检查（`soeRejection`）：标题带公司简称、30 字内；不叫「真题」（owner 12/09 定的叫法是汇编卷）；数字只能来自模块题数和题面；域名最多一次；不编考试经历。
 - 题库读不到时退回写面经帖，不丢时段；草稿没过检查按原规则在本时段重试。
-- 关掉：`~/.data-collector/nowcoder-autopilot/articles.soe.json` 写 `{"enabled":false}`。试跑：`NOWCODER_ARTICLE_KIND=soe`。
+- 开启：`~/.data-collector/nowcoder-autopilot/articles.soe.json` 写 `{"enabled":true}`。试跑：`NOWCODER_ARTICLE_KIND=soe`。
 - 发帖界面还不能自动挂话题，话题需要时手动补。
 
 ## 回复策略模块
