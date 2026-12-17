@@ -1,6 +1,6 @@
 # 牛客评论调研与起草
 
-写法和情绪表达另见 [活人感与情绪](nowcoder-voice.md)（2026-11-09 用户要求评论和文章都带点情绪和活人感）。
+写法和情绪表达另见 [活人感与情绪](nowcoder-voice.md)，被读者认出是 AI 的写法和反向测评集见 [nowcoder-ai-smell.md](nowcoder-ai-smell.md)（2026-11-09 用户要求评论和文章都带点情绪和活人感）。
 
 先读真实讨论，再决定说什么。不要预设「幽默」「共情」「建议」人设，也不要沿用旧版 20–90 字、160 字上限或两句话模板。经验依据见 [nowcoder-comment-evidence.md](nowcoder-comment-evidence.md)；它是可更新的观察，不是话术库。
 

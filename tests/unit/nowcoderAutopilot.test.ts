@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { COMMENT_SHAPES } from '../../packages/bridge/src/operations/humanVoice.js';
 import { casual, COMMENT_POLICY, LEAD_POLICY, isHelpTitle, draftRejection, initialState, leadBudgetClosed, leadIneligibility, leadRejection, nextWindowOpen, packetSkipReason, similarity, tick, type AutopilotDeps, type AutopilotState, type Draft, type Packet } from '../../packages/bridge/src/operations/autopilot.js';
 
 const NOW = Date.parse('2026-11-07T04:00:00.000Z'); // 12:00 Shanghai
@@ -17,7 +18,7 @@ function harness(over: Partial<AutopilotDeps> & { attempt?: string } = {}) {
     getWorkflow: async () => ({ runId: 'run', status: 'completed', resultPath: '' }),
     attempts: async () => { const key = (started.at(-1)?.request.items as Array<{ key: string }> | undefined)?.[0]?.key ?? 'k'; return [{ key, state: over.attempt ?? 'published', replyUrl: 'https://www.nowcoder.com/discuss/comment/1' }]; },
     readPacket: async path => path === 'search' ? { candidates: [{ sourceId: 'aaaaaaaaaaaa', url: 'https://www.nowcoder.com/discuss/1' }] } : { prepared: [packet()], items: [{ result: { contentAccess: 'full' } }] },
-    ownPostUrls: async () => new Set(), leadMode: async () => 'shadow', draft: async () => ({ draft: good }), notify: vi.fn(async () => undefined), now: () => NOW, sleep: async () => undefined, ...over,
+    ownPostUrls: async () => new Set(), leadMode: async () => 'shadow', draft: async () => ({ draft: good }), shape: () => COMMENT_SHAPES.find(s => s.id === 'explain')!, notify: vi.fn(async () => undefined), now: () => NOW, sleep: async () => undefined, ...over,
   };
   return { deps, started };
 }
