@@ -9,6 +9,8 @@ import { createRunMeter } from './codex-run-meter.mjs';
 
 const root = process.env.NOWCODER_AUTOPILOT_DIR ?? join(homedir(), '.data-collector/nowcoder-autopilot');
 const binary = process.env.NOWCODER_AUTOPILOT_CODEX ?? join(homedir(), '.local/bin/codex');
+// The interactive desktop default may not be available to the scheduled CLI.
+const model = process.env.NOWCODER_COLLECTION_MODEL?.trim() || process.env.NOWCODER_AUTOPILOT_MODEL?.trim() || 'gpt-6.1-sol';
 const maxMs = Number(process.env.NOWCODER_COLLECTION_MAX_MS ?? 120 * 60_000);
 // Input (cached included) plus output, sub-agents included. Publishing runs used 11–21M in 2026-11/12; the session
 // reads usage.json and wraps up at the soft limit, the runner kills it at the hard one.
@@ -27,8 +29,13 @@ rmSync(lock, { force: true });
 const fd = openSync(lock, 'wx', 0o600); writeSync(fd, String(process.pid)); closeSync(fd);
 
 // Verification, login or access restrictions only the user can lift: never start on one, stop when one appears.
-const userBlock = () => new Promise(resolve => execFile(process.execPath, [collectorCli, 'nowcoder', 'ops', 'recovery'], { timeout: 30_000 }, (_error, stdout) => {
-  try { const state = JSON.parse(stdout); resolve(state.requiresUser === true ? `${state.code} ${state.message}` : undefined); } catch { resolve(undefined); }
+const checkRecovery = () => new Promise(resolve => execFile(process.execPath, [collectorCli, 'nowcoder', 'ops', 'recovery'], { timeout: 30_000 }, (error, stdout) => {
+  try {
+    const state = JSON.parse(stdout);
+    if (state.requiresUser === true) return resolve({ outcome: 'needs_user', detail: `${state.code} ${state.message}` });
+    if (!error && state.requiresUser === false) return resolve(undefined);
+  } catch { /* unreadable recovery state */ }
+  resolve({ outcome: 'failed', detail: '无法确认牛客登录和验证状态，未启动采集' });
 }));
 
 const previous = existsSync(handoff) ? readFileSync(handoff, 'utf8').slice(0, 4000) : '（首次运行，没有交接）';
@@ -36,12 +43,13 @@ const prompt = `${readFileSync(join(root, 'collection.prompt.md'), 'utf8')}\n\n<
 // 2026-11-24 user: a dropped connection must not cost the whole slot. A session that dies within minutes is
 // started again after a pause; one that worked for a while is left for the next schedule, with its handoff.
 const quickFailureMs = 10 * 60_000;
-const retryDelays = (process.env.NOWCODER_COLLECTION_RETRY_MS ?? '300000,600000,1200000,1800000').split(',').map(Number);
+const retryDelays = (process.env.NOWCODER_COLLECTION_RETRY_MS ?? '300000,600000,1200000,1800000')
+  .split(',').filter(value => value.trim()).map(Number).filter(ms => Number.isFinite(ms) && ms >= 0);
 const attemptRun = () => new Promise(resolve => {
 const started = Date.now();
-let tokens = 0, usage, stopped, errors = '', blocked;
+let tokens = 0, usage, stopped, errors = '', blocked, unavailableModel = false;
 const meter = createRunMeter({ sessionsDir, startedAt: started });
-const child = spawn(binary, ['exec', '--skip-git-repo-check', '--sandbox', 'danger-full-access', '--cd', join(homedir(), 'code/data-collector'), '-c', 'model_reasoning_effort="high"',
+const child = spawn(binary, ['exec', '--skip-git-repo-check', '--sandbox', 'danger-full-access', '--cd', join(homedir(), 'code/data-collector'), '-m', model, '-c', 'model_reasoning_effort="high"',
   // Every model call re-reads the whole context (window 475k), so compact early: this is what a long run costs.
   '-c', `model_auto_compact_token_limit=${process.env.NOWCODER_COLLECTION_COMPACT_TOKENS ?? 150_000}`, '--json', '-'], { stdio: ['pipe', 'pipe', 'pipe'], detached: true });
 // Signal the whole group: a surviving grandchild would otherwise keep stdout open and wedge this run.
@@ -57,8 +65,18 @@ const measure = () => {
 };
 measure();
 const meterTimer = setInterval(measure, pollMs);
-const blockTimer = setInterval(() => void userBlock().then(reason => { if (reason && !stopped) { blocked = reason; stop('needs_user'); } }), pollMs * 4);
-child.stderr.on('data', chunk => { errors = (errors + chunk).slice(-2000); });
+const blockTimer = setInterval(() => void checkRecovery().then(reason => {
+  if (reason?.outcome === 'needs_user' && !stopped && child.exitCode === null && child.signalCode === null) {
+    blocked = reason.detail;
+    stop('needs_user');
+  }
+}), pollMs * 4);
+const addError = chunk => {
+  const text = errors + chunk;
+  if (/\bmodel_(?:not_found|not_in_accessible_catalog)\b|model is not supported when using Codex/i.test(text)) unavailableModel = true;
+  errors = text.slice(-2000);
+};
+child.stderr.on('data', addError);
 let pending = '';
 child.stdout.on('data', chunk => {
   const lines = (pending + chunk).split('\n'); pending = lines.pop();
@@ -66,29 +84,34 @@ child.stdout.on('data', chunk => {
     let event; try { event = JSON.parse(line); } catch { continue; }
     if (event.type === 'thread.started') meter.setRoot(event.thread_id);
     if (event.type === 'turn.completed') tokens = Math.max(tokens, (event.usage?.input_tokens ?? 0) + (event.usage?.output_tokens ?? 0));
-    if (event.type === 'turn.failed' || event.type === 'error') errors = `${errors}\n${event.error?.message ?? event.message ?? ''}`.slice(-2000);
+    if (event.type === 'turn.failed' || event.type === 'error') addError(`\n${event.error?.code ?? event.code ?? ''} ${event.error?.message ?? event.message ?? ''}`);
   }
 });
 child.stdin.on('error', () => undefined);
 child.stdin.end(prompt);
 const finish = () => { clearTimeout(timer); clearInterval(meterTimer); clearInterval(blockTimer); };
 child.on('error', error => { finish(); resolve({ outcome: 'failed', code: null, tokens, elapsedMs: Date.now() - started, detail: error.message }); });
-child.on('exit', code => {
-  finish(); killGroup('SIGKILL'); measure();
+child.on('exit', () => { finish(); killGroup('SIGKILL'); });
+// Wait for both output streams to drain before classifying the failure.
+child.on('close', code => {
+  measure();
   const outcome = stopped ?? (code === 0 ? 'finished' : 'failed');
+  if (outcome === 'failed' && unavailableModel) {
+    resolve({ outcome, code, tokens, elapsedMs: Date.now() - started, retryable: false, detail: '当前命令行账号不支持所选模型，请检查 NOWCODER_COLLECTION_MODEL' });
+    return;
+  }
   resolve({ outcome, code, tokens, ...(usage ? { cachedTokens: usage.cached, sessions: usage.sessions } : {}), elapsedMs: Date.now() - started,
     ...(blocked ? { detail: blocked } : outcome === 'failed' && errors.trim() ? { detail: errors.trim().slice(-600) } : {}) });
 });
 });
 
 let result;
-const blockedBefore = await userBlock();
-if (blockedBefore) { result = { outcome: 'needs_user', code: null, tokens: 0, elapsedMs: 0, detail: blockedBefore }; record(result); }
-else for (let attempt = 0; ; attempt++) {
+for (let attempt = 0; ; attempt++) {
   utimesSync(lock, new Date(), new Date());
-  result = await attemptRun();
+  const blockedBefore = await checkRecovery();
+  result = blockedBefore ? { ...blockedBefore, code: null, tokens: 0, elapsedMs: 0 } : await attemptRun();
   record({ ...result, attempt });
-  if (result.outcome !== 'failed' || result.elapsedMs >= quickFailureMs || attempt >= retryDelays.length) break;
+  if (result.outcome !== 'failed' || result.retryable === false || result.elapsedMs >= quickFailureMs || attempt >= retryDelays.length) break;
   await new Promise(resolve => setTimeout(resolve, retryDelays[attempt]));
 }
 rmSync(lock, { force: true });
