@@ -27,7 +27,7 @@ export class NowcoderArticlesStore {
   private pending: Promise<unknown> = Promise.resolve();
   private readonly now: () => number;
   constructor(private readonly root: string, private readonly options: { admission: PublicationAdmissionQueue;
-    beforePublication: () => Promise<void>; afterPublication: () => Promise<void>; now?: () => number }) { this.now = options.now ?? Date.now; }
+    beforePublication: (entry: NowcoderArticle) => Promise<void>; afterPublication: () => Promise<void>; now?: () => number }) { this.now = options.now ?? Date.now; }
   private serialize<T>(work: () => Promise<T>): Promise<T> { const result = this.pending.then(work); this.pending = result.catch(() => undefined); return result; }
   private timestamp(): string { return new Date(this.now()).toISOString(); }
   async get(rawId: string): Promise<NowcoderArticle | undefined> {
@@ -106,7 +106,7 @@ export class NowcoderArticlesStore {
       if (entry.publicationAttempts.length >= 20) throw new HttpError(409, 'ARTICLE_ATTEMPT_LIMIT', '文章发送记录达到上限，请核对');
       const duplicate = (await this.list()).some(other => other.id !== entry.id && normalized(other.title) === normalized(entry.title) && normalized(other.body) === normalized(entry.body) && other.publicationAttempts.some(a => a.state !== 'rejected'));
       if (duplicate) throw new HttpError(409, 'ARTICLE_DUPLICATE', '相同文章已有发送记录，请核验原记录，禁止换ID重发');
-      await this.options.beforePublication();
+      await this.options.beforePublication(entry);
       const now = this.timestamp(), publication: OperationPublication = { key: input.key, requestId, draftHash: entry.contentHash, requestedRevision: input.revision, state: 'dispatching', createdAt: now, updatedAt: now };
       const saved = await this.save({ ...entry, publicationAttempts: [...entry.publicationAttempts, publication], revision: entry.revision + 1, updatedAt: now });
       await this.options.afterPublication(); return { entry: saved, publication, dispatch: true };

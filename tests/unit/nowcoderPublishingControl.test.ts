@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
@@ -158,4 +159,41 @@ it('reports legacy verification read-only and preserves its identity when normal
   expect((await c.control.status()).verification?.id).toBe(snapshot.publishing.verification?.id);
   expect((await c.reopen().status()).verification?.id).toBe(snapshot.publishing.verification?.id);
   await expect(c.control.assertCapacity()).rejects.toThrow(/验证/u);
+});
+
+const day = 86_400_000;
+const accountId = '123456';
+const sample = (i: number, hasDomain = false, channel: 'comment' | 'article' = 'comment', state = 'published', at = base - 2 * day - i * 60_000) => ({
+  ...event(at, { state, requestId: randomUUID() }), hasDomain, channel,
+  ...(channel === 'article' ? { opportunityId: 'article-abcdef123456', browser: 'chrome' as const, accountId } : {}),
+});
+async function sameAccount(history: ReturnType<typeof sample>[]) {
+  const { NowcoderPublishingControl } = await import('../../packages/bridge/src/operations/publishingControl.js');
+  const path = join(await dirs.create('domain-budget-'), 'control.json');
+  const route = { accountId, since: new Date(base - 10 * day).toISOString() };
+  return new NowcoderPublishingControl(path, async () => history, { now: () => base, commentRoute: () => route, articleAccountId: accountId });
+}
+it.each(['article', 'comment'] as const)('rechecks one shared seven-day cap after a %s takes the last slot', async channel => {
+  const history = Array.from({ length: 48 }, (_, i) => sample(i, i < 2, i % 5 ? 'comment' : 'article'));
+  const control = await sameAccount(history);
+  // 3/49 exceeds 6%, while 3/50 fits exactly.
+  expect((await control.status()).domainBudget).toMatchObject({ counted: 48, withDomain: 2, allowNext: false });
+  history.push(sample(48));
+  expect((await control.recoverySnapshot()).publishing.domainBudget).toMatchObject({ counted: 49, withDomain: 2, allowNext: true });
+  await expect(control.assertArticleCapacity(true, accountId)).resolves.toBeUndefined();
+  await expect(control.assertCapacity(1, false, true)).resolves.toBeUndefined();
+  history.push(sample(49, true, channel, 'dispatching'));
+  expect((await control.articleStatus()).domainBudget).toEqual({ days: 7, maxPercent: 6, counted: 50, withDomain: 3, unconfirmedWithDomain: 1, allowNext: false });
+  await expect(control.assertArticleCapacity(true, accountId)).rejects.toMatchObject({ code: 'PUBLISH_DOMAIN_SHARE' });
+  await expect(control.assertCapacity(1, false, true)).rejects.toMatchObject({ code: 'PUBLISH_DOMAIN_SHARE' });
+  await expect(control.assertCapacity()).resolves.toBeUndefined();
+  await expect(control.assertArticleCapacity()).resolves.toBeUndefined();
+});
+it('excludes expired, rejected, other-account and unconfirmed plain content, reserving uncertain links', async () => {
+  const history = [sample(1, true, 'comment', 'published', base - 7 * day), sample(2, true, 'article', 'rejected'),
+    { ...sample(3, true, 'article'), accountId: '654321' }, sample(4, false, 'comment', 'uncertain'),
+    sample(5, true, 'comment', 'uncertain'), sample(6, false, 'article', 'published', base - 7 * day + 1)];
+  const control = await sameAccount(history);
+  expect((await control.status()).domainBudget).toMatchObject({ counted: 2, withDomain: 1, unconfirmedWithDomain: 1, allowNext: false });
+  expect((await control.articleStatus()).domainBudget).toEqual((await control.status()).domainBudget);
 });

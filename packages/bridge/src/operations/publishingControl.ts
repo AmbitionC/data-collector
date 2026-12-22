@@ -3,15 +3,16 @@ import { lstat, mkdir, readFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { z } from 'zod';
 import {
-  DEFAULT_NOWCODER_PUBLISHING_POLICY, nowcoderPublishingPolicySchema, nowcoderVerificationPauseSchema,
+  DEFAULT_NOWCODER_PUBLISHING_POLICY, NOWCODER_DOMAIN_POLICY, type NowcoderDomainBudget, nowcoderPublishingPolicySchema, nowcoderVerificationPauseSchema,
   operationIdSchema, articleIdSchema, publishingReferenceUrlSchema, operationPublicationSchema, browserFamilySchema, nowcoderAccountIdSchema,
   type NowcoderPublishingPolicy, type NowcoderPublishingStatus, type NowcoderVerificationPause, type ArticlePublishingStatus, verificationBlocks, type NowcoderPublishingChannel } from '@data-collector/shared';
 import { atomicWriteText } from '../library/writer.js';
 import { HttpError } from '../server/http.js';
+import type { CommentRoute } from './commentRoute.js';
 
 const historyEntry = z.object({ opportunityId: z.union([operationIdSchema, articleIdSchema]), sourceUrl: publishingReferenceUrlSchema,
   publication: operationPublicationSchema, channel: z.enum(['comment', 'article']).default('comment'),
-  browser: browserFamilySchema.optional(), accountId: nowcoderAccountIdSchema.optional(),
+  browser: browserFamilySchema.optional(), accountId: nowcoderAccountIdSchema.optional(), hasDomain: z.boolean().optional(),
 }).refine(e => e.channel === 'article' ? e.opportunityId.startsWith('article-') && !!e.browser && !!e.accountId : e.opportunityId.startsWith('ops-'), '历史所属渠道不符');
 export type PublishingHistoryEntry = z.input<typeof historyEntry>;
 type HistoryEvent = z.output<typeof historyEntry>;
@@ -23,6 +24,15 @@ const stateSchema = z.object({
 }).strict();
 type State = z.infer<typeof stateSchema>;
 const HOUR = 3_600_000, DAY = 24 * HOUR;
+
+type Route = Pick<CommentRoute, 'accountId' | 'since'>;
+type ControlOptions = { now?: () => number; sleep?: (ms: number) => Promise<void>; sharedAccount?: () => boolean;
+  commentRoute?: () => Route | undefined; articleAccountId?: string };
+
+function checkDomainBudget(hasDomain: boolean, budget: NowcoderDomainBudget | undefined): void {
+  if (hasDomain && !budget?.allowNext) throw new HttpError(429, 'PUBLISH_DOMAIN_SHARE',
+    `近 ${NOWCODER_DOMAIN_POLICY.days} 天帖子和评论合计带域名的比例上限为 ${NOWCODER_DOMAIN_POLICY.maxPercent}%，当前没有可用额度，请使用无域名内容`);
+}
 
 export class NowcoderPublishingControl {
   private pending: Promise<unknown> = Promise.resolve();
@@ -39,7 +49,7 @@ export class NowcoderPublishingControl {
   private readonly sharedAccount: () => boolean;
   private readonly sleep: (ms: number) => Promise<void>;
   constructor(private readonly path: string, private readonly history: () => Promise<PublishingHistoryEntry[]>,
-    options: { now?: () => number; sleep?: (ms: number) => Promise<void>; sharedAccount?: () => boolean } = {}) {
+    private readonly options: ControlOptions = {}) {
     this.sharedAccount = options.sharedAccount ?? (() => false);
     this.now = options.now ?? Date.now;
     this.sleep = options.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms)));
@@ -99,9 +109,37 @@ export class NowcoderPublishingControl {
       hour.length + count > maxHour ? hour[hour.length + count - maxHour - 1]! + HOUR : now,
       day.length + count > maxDay ? day[day.length + count - maxDay - 1]! + DAY : now);
   }
+  /** An unconfirmed linked submission reserves capacity. Only confirmed plain submissions grow the allowance. */
+  private domainBudget(events: HistoryEvent[], now: number, channel: NowcoderPublishingChannel,
+    articleAccountId = this.options.articleAccountId): NowcoderDomainBudget | undefined {
+    let route: Route | undefined;
+    try { route = this.options.commentRoute?.(); } catch { return undefined; }
+    const account = channel === 'article' ? articleAccountId : route?.accountId;
+    const since = route ? Date.parse(route.since) : 0;
+    const { days, maxPercent } = NOWCODER_DOMAIN_POLICY;
+    let counted = 0, withDomain = 0, unconfirmedWithDomain = 0;
+    for (const event of events) {
+      const { publication, hasDomain } = event;
+      const at = Date.parse(publication.diagnostics?.submitClickedAt ?? publication.createdAt);
+      if (publication.state === 'rejected' || at <= now - days * DAY || at > now) continue;
+      if (event.channel === 'article') {
+        if (event.accountId !== account) continue;
+      } else if (route?.accountId !== account || at < since) continue;
+      if (hasDomain === undefined) return undefined;
+      if (publication.state !== 'published') {
+        if (!hasDomain) continue;
+        unconfirmedWithDomain++;
+      }
+      counted++;
+      if (hasDomain) withDomain++;
+    }
+    return { days, maxPercent, counted, withDomain, unconfirmedWithDomain,
+      allowNext: (withDomain + 1) * 100 <= (counted + 1) * maxPercent };
+  }
   private summarize(state: State, events: HistoryEvent[], now = this.now()): NowcoderPublishingStatus {
     const times = events.filter(e => e.channel === 'comment').map(e => Date.parse(e.publication.createdAt)), earliest = this.availableAt(state, events, 1, 'comment', now);
-    return { schemaVersion: 1, policy: state.policy, usage: { lastHour: times.filter(t => t > now - HOUR).length, last24Hours: times.filter(t => t > now - DAY).length },
+    return { schemaVersion: 1, domainBudget: this.domainBudget(events, now, 'comment'), policy: state.policy,
+      usage: { lastHour: times.filter(t => t > now - HOUR).length, last24Hours: times.filter(t => t > now - DAY).length },
       nextAllowedAt: earliest > now ? new Date(earliest).toISOString() : null, verification: state.verification };
   }
   async status(): Promise<NowcoderPublishingStatus> {
@@ -113,20 +151,22 @@ export class NowcoderPublishingControl {
       return { now, publishing: this.summarize(state, events, now) };
     });
   }
-  async articleStatus(): Promise<ArticlePublishingStatus> {
+  async articleStatus(accountId = this.options.articleAccountId): Promise<ArticlePublishingStatus> {
     return this.serialize(async () => {
       const { state, events } = await this.read(), now = this.now(), earliest = this.availableAt(state, events, 1, 'article', now);
-      return { schemaVersion: 1, policy: { minIntervalMs: state.policy.minIntervalMs, maxPer24Hours: null },
+      return { schemaVersion: 1, domainBudget: this.domainBudget(events, now, 'article', accountId),
+        policy: { minIntervalMs: state.policy.minIntervalMs, maxPer24Hours: null },
         usage: { last24Hours: events.filter(e => e.channel === 'article' && Date.parse(e.publication.createdAt) > now - DAY).length },
         nextAllowedAt: earliest > now ? new Date(earliest).toISOString() : null, verification: verificationBlocks(state.verification, 'article') ? state.verification : null };
     });
   }
-  async assertArticleCapacity(): Promise<void> {
-    const status = await this.articleStatus();
+  async assertArticleCapacity(hasDomain = false, accountId = this.options.articleAccountId): Promise<void> {
+    const status = await this.articleStatus(accountId);
     if (status.verification) throw new HttpError(409, 'PUBLISH_VERIFICATION_PAUSED', '发文账号的牛客验证尚待处理，发文已暂停；请完成原页验证后核验恢复');
     if (status.nextAllowedAt) throw new HttpError(429, 'PUBLISH_INTERVAL_REQUIRED', `两个渠道共用发布间隔，请在 ${status.nextAllowedAt} 后重试；未发送`);
+    checkDomainBudget(hasDomain, status.domainBudget);
   }
-  async assertCapacity(count = 1, ignoreInterval = false): Promise<void> {
+  async assertCapacity(count = 1, ignoreInterval = false, hasDomain = false): Promise<void> {
     if (!Number.isSafeInteger(count) || count < 1) throw new Error('发布数量无效');
     await this.serialize(async () => {
       const { state, events } = await this.read(), status = this.summarize(state, events);
@@ -136,6 +176,7 @@ export class NowcoderPublishingControl {
         throw new HttpError(429, 'PUBLISH_BUDGET_EXHAUSTED', `本机累计上限内整批可用额度不足，按当前记录最早 ${new Date(this.availableAt(state, events, count)).toISOString()} 可容纳本清单；保留未执行条目，届时重新读取语境并审阅`);
       }
       if (!ignoreInterval && status.nextAllowedAt) throw new HttpError(429, 'PUBLISH_INTERVAL_REQUIRED', `发布间隔未到，请在 ${status.nextAllowedAt} 后重试原清单；未发送`);
+      checkDomainBudget(hasDomain, status.domainBudget);
     });
   }
   async waitForSlot(latestContextAt: string): Promise<void> {

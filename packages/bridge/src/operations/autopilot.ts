@@ -73,7 +73,11 @@ export interface AutopilotState {
 }
 export const initialState = (): AutopilotState => ({ schemaVersion: 1, nextAt: null, failures: 0, recoveryAttempt: 0, queryIndex: 0, candidates: [], excluded: {}, recent: [], lastAttemptAt: null, inflight: null, notified: {}, drafts: { day: '', count: 0 }, leads: [], published: [] });
 
-export interface Recovery { status: 'ready' | 'waiting' | 'needs_user'; code: string; message: string; nextCheckAt: string | null; verification?: { id: string; detectedAt: string } | null }
+export interface Recovery {
+  limits?: { domainBudget?: { allowNext: boolean } };
+  status: 'ready' | 'waiting' | 'needs_user'; code: string; message: string; nextCheckAt: string | null;
+  verification?: { id: string; detectedAt: string } | null;
+}
 export interface RunSummary { runId: string; status: string; message?: string; resultPath: string }
 export interface Attempt { key: string; state: string; replyUrl?: string }
 export interface Packet {
@@ -322,7 +326,9 @@ export async function tick(state: AutopilotState, deps: AutopilotDeps, options: 
   const skipped: Array<{ sourceId: string; reason: string }> = [];
   const leadMode = await deps.leadMode().catch((): LeadMode => 'off');
   const leadSince = deps.leadSince?.();
-  const wantLead = leadMode === 'live' && (state.nextKind ?? 'lead') === 'lead' && leadBudgetClosed(state, deps.now(), leadSince) === undefined;
+  // Missing status (including an older Bridge) never grants a live domain mention.
+  const domainBlocked = live && leadMode === 'live' && recovery.limits?.domainBudget?.allowNext !== true;
+  const wantLead = !domainBlocked && leadMode === 'live' && (state.nextKind ?? 'lead') === 'lead' && leadBudgetClosed(state, deps.now(), leadSince) === undefined;
   try {
     // Hot posts are refreshed every tick and go first on ordinary turns. Other posts younger than minPostAgeMs
     // wait: the user saw many freshly commented posts later turn author-only, and a post on the hot list has
@@ -371,7 +377,8 @@ export async function tick(state: AutopilotState, deps: AutopilotDeps, options: 
       if (state.drafts.count >= COMMENT_POLICY.maxDraftsPerDay) return finish({ outcome: 'draft_budget_reached', skipped }, deps.now() + 3_600_000);
       state.drafts.count++; await saveState(state);
       let drafted: DraftResult;
-      const leadGate = leadMode === 'off' ? 'off' : (state.nextKind === 'normal' && live) ? 'ordinary-turn' : leadIneligibility(packet) ?? (leadMode === 'live' && live ? leadBudgetClosed(state, deps.now(), leadSince) : undefined);
+      const leadGate = leadMode === 'off' ? 'off' : domainBlocked ? 'domain-share'
+        : (state.nextKind === 'normal' && live) ? 'ordinary-turn' : leadIneligibility(packet) ?? (leadMode === 'live' && live ? leadBudgetClosed(state, deps.now(), leadSince) : undefined);
       const site = leadGate === undefined && deps.siteContext ? await deps.siteContext(packet).catch(() => undefined) : undefined;
       const shape = (deps.shape ?? pickShape)(`${candidate.sourceId}:${stamp}`);
       try { drafted = await deps.draft(buildPrompt(packet, state.recent, leadGate === undefined && !!site, site, !!candidate.hot, shape)); }

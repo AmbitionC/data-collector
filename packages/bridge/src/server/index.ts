@@ -15,7 +15,6 @@ import {
   NOWCODER_ARTICLE_CAPABILITY,
   INVEST_OUTREACH_CAPABILITY,
   COLLECTOR_CHANNEL_CLAIM_CAPABILITY,
-  NOWCODER_ARTICLE_EDITOR_URL,
   articleImportSchema,
   browserFamilySchema,
   nowcoderAccountIdSchema,
@@ -54,15 +53,12 @@ import {
 import { AccessTokenManager } from '../auth.js';
 import { loadConfig, type ConfigOverrides } from '../config.js';
 import { NowcoderScheduleStore } from '../plans/nowcoderSchedule.js';
-import { NowcoderOperationsStore } from '../operations/store.js';
-import { NowcoderPublishingControl } from '../operations/publishingControl.js';
 import { readCommentRoute } from '../operations/commentRoute.js';
+import { createNowcoderPublishingStores } from '../operations/publishingStores.js';
 import { getNowcoderRecoveryAdvice, getRecoveryFailureAdvice, recoveryAttemptSchema } from '../operations/recovery.js';
 import { NowcoderOperationsTransport } from '../operations/transport.js';
 import { NowcoderOperationsWorkflow, workflowRequestSchema } from '../operations/workflow.js';
 import { NowcoderOperationsActivity } from '../operations/activity.js';
-import { PublicationAdmissionQueue } from '../operations/admission.js';
-import { NowcoderArticlesStore } from '../articles/store.js';
 import { NowcoderArticlesActivity } from '../articles/activity.js';
 import { ArticleTransport } from '../articles/transport.js';
 import { readCompanyInventory } from '../plans/nowcoderInventory.js';
@@ -457,18 +453,7 @@ async function verifiedRevealPath(roots: readonly string[], requestedPath: strin
 
 export async function startBridge(options: StartBridgeOptions = {}): Promise<BridgeHandle> {
   const config = loadConfig(options);
-  const publicationAdmission = new PublicationAdmissionQueue();
-  const publishingControl = new NowcoderPublishingControl(join(config.configDir, 'nowcoder-publishing.json'), async () => [
-    ...(await operations.list()).flatMap(entry => (entry.publicationAttempts ?? []).map(publication => ({ opportunityId: entry.id, sourceUrl: entry.canonicalUrl, publication }))),
-    ...(await articles.list()).flatMap(entry => entry.publicationAttempts.map(publication => ({ opportunityId: entry.id,
-      sourceUrl: NOWCODER_ARTICLE_EDITOR_URL, publication, channel: 'article' as const, browser: entry.browser, accountId: entry.accountId }))),
-  ], { sharedAccount: () => { try { return readCommentRoute(config.configDir) !== undefined; } catch { return true; } } });
-  const operations = new NowcoderOperationsStore(join(config.configDir, 'nowcoder-operations'), config.libraryRoot,
-    { admission: publicationAdmission, beforePublication: () => publishingControl.assertCapacity(), afterPublication: async () => { await publishingControl.status(); } });
-  const articles = new NowcoderArticlesStore(join(config.configDir, 'nowcoder-articles'), {
-    admission: publicationAdmission, beforePublication: () => publishingControl.assertArticleCapacity(),
-    afterPublication: async () => { await publishingControl.articleStatus(); },
-  });
+  const { publishingControl, operations, articles } = createNowcoderPublishingStores(config);
   const activeOperations = new Set<Promise<unknown>>();
   let closing = false;
   const trackOperation = <T>(operation: Promise<T>): Promise<T> => {

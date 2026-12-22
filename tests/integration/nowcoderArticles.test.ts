@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -39,6 +40,19 @@ async function setup(mode: 'normal' | 'challenge' | 'wrong-account' = 'normal', 
   await new Promise(resolve => setTimeout(resolve, 20));
   return { root, bridge, configDir, request, primary, secondary, primaryActions, secondaryActions };
 }
+// A linked article needs sixteen confirmed, plain submissions to fit the shared limit (1/17).
+async function seedPlainHistory(c: Awaited<ReturnType<typeof setup>>) {
+  for (let i = 0; i < 16; i++) {
+    const { entry } = (await c.request('POST', '/v1/nowcoder/articles', { ...draft, body: '往期备考题单 ' + i })).body;
+    const at = new Date(Date.now() - (30 + i * 6) * 3_600_000).toISOString(), url = 'https://www.nowcoder.com/discuss/' + (800000 + i);
+    await writeFile(join(c.configDir, 'nowcoder-articles', entry.id + '.json'), JSON.stringify({
+      ...entry, createdAt: at, updatedAt: at, status: 'published',
+      receipt: { url, title: entry.title, body: entry.body, accountId: entry.accountId, observedAt: at },
+      publicationAttempts: [{ key: 'plain-history-' + i, requestId: randomUUID(), draftHash: entry.contentHash, requestedRevision: entry.revision,
+        state: 'published', evidence: 'observed', postUrl: url, createdAt: at, updatedAt: at }],
+    }));
+  }
+}
 it('authenticates article routes and keeps Chrome article connection separate from Edge collector', async () => {
   const c = await setup(), base = '/v1/nowcoder/articles';
   expect((await c.request('GET', base, undefined, false)).status).toBe(401);
@@ -69,13 +83,18 @@ it('imports, previews and publishes once with correct-account receipt, retaining
   const preview = await c.request('POST', `${base}/${id}/preview`, {}); expect(preview.status).toBe(200);
   const input = { revision: preview.body.entry.revision, contentHash: preview.body.entry.contentHash, browser: 'chrome', accountId: draft.accountId, key: 'authorized-article-api-key', send: true };
   expect((await c.request('POST', `${base}/${id}/publish`, { ...input, send: false })).status).toBe(400);
+  const denied = await c.request('POST', base + '/' + id + '/publish', input);
+  expect(denied).toMatchObject({ status: 429, body: { error: { code: 'PUBLISH_DOMAIN_SHARE' } } });
+  expect(c.secondaryActions).not.toContain('article-publish');
+  await seedPlainHistory(c);
+  expect((await c.request('GET', base + '/limits')).body.domainBudget).toMatchObject({ counted: 16, withDomain: 0, allowNext: true });
   const result = await c.request('POST', `${base}/${id}/publish`, input);
   expect(result).toMatchObject({ status: 200, body: { publication: { state: 'published', postUrl: 'https://www.nowcoder.com/discuss/995001', evidence: 'observed' } } });
   const sent = [...c.secondaryActions];
   expect((await c.request('POST', `${base}/${id}/publish`, input)).body.publication.state).toBe('published');
   expect((await c.request('POST', `${base}/${id}/verify`, { key: input.key })).body.publication.state).toBe('published');
   expect(c.secondaryActions).toEqual(sent); expect(c.primaryActions).toEqual([]);
-  expect((await c.request('GET', `${base}/limits`)).body).toMatchObject({ policy: { maxPer24Hours: null }, usage: { last24Hours: 1 } });
+  expect((await c.request('GET', `${base}/limits`)).body).toMatchObject({ policy: { maxPer24Hours: null }, usage: { last24Hours: 1 }, domainBudget: { counted: 17, withDomain: 1, allowNext: false } });
   expect((await c.request('GET', '/v1/nowcoder/operations/publishing')).body.usage.last24Hours).toBe(0);
 });
 it('wrong live account refuses preview without recording a send', async () => {
@@ -86,6 +105,7 @@ it('wrong live account refuses preview without recording a send', async () => {
 });
 it('article challenge pauses only articles and common explicit resume only reconciles the original article', async () => {
   const c = await setup('challenge'), base = '/v1/nowcoder/articles', common = '/v1/nowcoder/operations/publishing';
+  await seedPlainHistory(c);
   const id = (await c.request('POST', base, draft)).body.entry.id, p = (await c.request('POST', `${base}/${id}/preview`, {})).body.entry;
   const input = { revision: p.revision, contentHash: p.contentHash, browser: 'chrome', accountId: draft.accountId, key: 'article-challenge-api-key', send: true };
   expect((await c.request('POST', `${base}/${id}/publish`, input)).body.publication.state).toBe('uncertain');

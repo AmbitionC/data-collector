@@ -10,7 +10,7 @@ function harness(publication: Record<string, unknown> = { state: 'published', ev
   const deps: ArticleDeps = { now: () => AM, sleep: async () => undefined, notify: vi.fn(async () => undefined), catalog: async () => [leaf], source: async () => 'q', generate: async () => ({ value: article }),
     api: async (path, method) => { calls.push([path, method]);
       if (path === '/runtime') return { connected: true, active: false };
-      if (path === '/limits') return { verification: null, nextAllowedAt: null };
+      if (path === '/limits') return { verification: null, nextAllowedAt: null, domainBudget: { allowNext: true } };
       if (path.endsWith('/publish')) return { publication, receipt: { url: 'u' } };
       return { entry: { id: 'article-1', revision: 1, contentHash: 'h', preview: { identity: { userId: '544222414' } } } }; } };
   return { deps, calls };
@@ -23,6 +23,26 @@ describe('article autopilot', () => {
     expect((await run(state, deps)).outcome).toBe('published');
     expect((await run(state, deps)).outcome).toBe('not_due');
     expect(calls.filter(([p]) => p.endsWith('/publish'))).toHaveLength(1);
+  });
+  it.each([false, undefined])('chooses a plain morning post when shared domain permission is %s', async allowNext => {
+    const { deps } = harness(), api = deps.api, prompts: string[] = [];
+    deps.api = async (path, ...args) => path === '/limits' ? (allowNext === undefined ? {} : { domainBudget: { allowNext } }) : api(path, ...args);
+    deps.generate = async prompt => { prompts.push(prompt); return { value: article }; };
+    expect((await run(initialArticleState(), deps)).outcome).toBe('published');
+    expect(prompts[0]).toContain('这一篇不提任何网站');
+    expect(articleRejection({ ...article, title: '腾讯 AGENT-JOURNEY.CN' }, 'Tencent', { domain: false })).toBe('domain-present');
+  });
+  it('leaves the slot open when a comment consumes the last mention during article preparation', async () => {
+    const state = initialArticleState(), { deps, calls } = harness(), api = deps.api;
+    let reads = 0;
+    deps.api = async (path, ...args) => path === '/limits' ? { domainBudget: { allowNext: ++reads === 1 } } : api(path, ...args);
+    deps.generate = async () => ({ value: { ...article, body: [body, '我在 agent-journey.cn 把这题拆了'].join('\n\n') } });
+    const result = await run(state, deps);
+    expect(calls.some(([p]) => p.endsWith('/publish'))).toBe(false);
+    expect(result).toMatchObject({ outcome: 'no_article', detail: 'domain-share' });
+    expect(state.inflight).toBeNull();
+    expect(state.slots).toEqual({});
+    expect(state.used).toEqual([]);
   });
   it('never reaches publish in rehearsal', async () => {
     const { deps, calls } = harness();
@@ -240,6 +260,15 @@ describe('央国企 posts (2026-12-14 owner: reach the 国央企 audience alread
     expect(soeRejection({ ...soeArticle, body: `${soeBody}\n\n再说一次 agent-journey.cn` }, paper, bank, numbers)).toBe('domain-repeated');
     expect(soeRejection({ ...soeArticle, body: soeBody.replace('TCP 协议工作在网络模型的哪一层', '这题我就不抄了') }, paper, bank, numbers)).toBe('missing-questions');
     expect(soeRejection({ ...soeArticle, body: soeBody.replace('这两天在刷', '我去年考过') }, paper, bank, numbers)).toBe('invented-experience');
+  });
+  it('also suppresses the domain in the written-test slot when the shared cap is reached', async () => {
+    const { deps, calls } = harness(), api = deps.api, prompts: string[] = [];
+    deps.api = async (path, ...args) => path === '/limits' ? { domainBudget: { allowNext: false } } : api(path, ...args);
+    deps.now = () => TUE_AM; deps.generate = async prompt => { prompts.push(prompt); return { value: soeArticle }; };
+    deps.soe = { papers: async () => [paper], questions: async () => bank };
+    await run(initialArticleState(), deps);
+    expect(prompts[0]).toContain('这一篇不提任何网站');
+    expect(calls.some(([p]) => p.endsWith('/publish'))).toBe(false);
   });
   it('writes the Tuesday morning post from the bank, then rotates to another paper', async () => {
     const { deps, calls } = harness(); deps.now = () => TUE_AM; deps.generate = async () => ({ value: soeArticle });

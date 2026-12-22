@@ -21,16 +21,23 @@ export const nowcoderVerificationPauseSchema = z.object({
   allChannels: z.literal(true).optional(),
 }).strict();
 export type NowcoderVerificationPause = z.infer<typeof nowcoderVerificationPauseSchema>;
+export const NOWCODER_DOMAIN_POLICY = { days: 7, maxPercent: 6 } as const;
+const domainBudgetSchema = z.object({
+  days: z.literal(NOWCODER_DOMAIN_POLICY.days), maxPercent: z.literal(NOWCODER_DOMAIN_POLICY.maxPercent),
+  counted: z.number().int().nonnegative(), withDomain: z.number().int().nonnegative(),
+  unconfirmedWithDomain: z.number().int().nonnegative(), allowNext: z.boolean(),
+}).strict();
+export type NowcoderDomainBudget = z.infer<typeof domainBudgetSchema>;
 export const nowcoderPublishingStatusSchema = z.object({
   schemaVersion: z.literal(1), policy: nowcoderPublishingPolicySchema,
   usage: z.object({ lastHour: z.number().int().nonnegative(), last24Hours: z.number().int().nonnegative() }).strict(),
-  nextAllowedAt: z.iso.datetime().nullable(), verification: nowcoderVerificationPauseSchema.nullable(),
+  nextAllowedAt: z.iso.datetime().nullable(), verification: nowcoderVerificationPauseSchema.nullable(), domainBudget: domainBudgetSchema.optional(),
 }).strict();
 export type NowcoderPublishingStatus = z.infer<typeof nowcoderPublishingStatusSchema>;
 export const articlePublishingStatusSchema = z.object({
   schemaVersion: z.literal(1), policy: z.object({ minIntervalMs: z.number().int().positive(), maxPer24Hours: z.null() }).strict(),
   usage: z.object({ last24Hours: z.number().int().nonnegative() }).strict(), nextAllowedAt: z.iso.datetime().nullable(),
-  verification: nowcoderVerificationPauseSchema.nullable(),
+  verification: nowcoderVerificationPauseSchema.nullable(), domainBudget: domainBudgetSchema.optional(),
 }).strict();
 export type ArticlePublishingStatus = z.infer<typeof articlePublishingStatusSchema>;
 export const nowcoderVerificationResumeSchema = z.object({

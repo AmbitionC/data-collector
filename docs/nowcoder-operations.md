@@ -2,6 +2,14 @@
 
 目标是让有实际需要的牛客读者发现并使用 Agent Journey。用户已在 2026-10-28 确认先实现机会列表、回复角度、可编辑草稿、处理台账，并用真实帖子预览回复。2026-10-29 补充：不为水评论而参与；匹配的场景应正常推荐产品，未来也可能以对外 Skill 安装承接，网站注册不是唯一入口。
 
+## 同账号的域名占比（0.4.133）
+
+发帖和评论共用最近 7 × 24 小时的 6% 上限。发帖只看标题和正文，评论只看实际发送的主稿。出现一次或多次 `agent-journey.cn` 都算一条。来源网址、备选文案和内部备注不参与。评论按当前账号的分配时间起算，文章按账号归属统计。
+
+程序从两份发送记录计算。已发布内容计入总数，明确拒绝的尝试忽略。发送中或结果待核验的带域名内容先占一个名额，待核验的普通内容不增加额度。每次准备带域名的内容时，连同本条计算，只有占比不超过 6% 才进入原有的推荐、间隔和频率检查。两个渠道写入发送记录前还会在同一队列内复查。读不到占比时只允许无域名内容。程序不会为达到某个比例加发内容。
+
+用 `nowcoder ops limits` 和 `nowcoder articles limits` 查看 `domainBudget`。`counted` 是计入总数，`withDomain` 包含 `unconfirmedWithDomain` 中尚待确认的条数，`allowNext` 只表示下一条带域名是否满足这项本地限制。手工发布且无本机记录的内容无法自动计入。此上限不代表平台认可，也不解除审核限制。
+
 ## 固定批次
 
 批次命令为 `nowcoder ops workflow --file /absolute/request.private.json [--send] [--wait 600000]`、`workflow --id RUN_ID [--wait ...]` 和 `stats --id RUN_ID`。完整请求示例、准备包字段、阶段停止规则和离线用量计量见 [批次执行速查](../.codex/skills/data-collector-delivery/references/nowcoder-workflow-runbook.md)。单条命令继续兼容。

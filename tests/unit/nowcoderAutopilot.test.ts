@@ -12,7 +12,7 @@ const good: Draft = { decision: 'reply', primary: '检索和生成分开打分�
 function harness(over: Partial<AutopilotDeps> & { attempt?: string } = {}) {
   const started: Array<{ request: Record<string, unknown>; send: boolean }> = [];
   const deps: AutopilotDeps = {
-    recovery: async () => ({ status: 'ready', code: 'READY', message: '', nextCheckAt: null }),
+    recovery: async () => ({ status: 'ready', code: 'READY', message: '', nextCheckAt: null, limits: { domainBudget: { allowNext: true } } }),
     probeVerification: async () => 'still_required' as const,
     startWorkflow: async (request, send) => { started.push({ request, send }); return { runId: 'run', status: 'completed', resultPath: String(request.kind) }; },
     getWorkflow: async () => ({ runId: 'run', status: 'completed', resultPath: '' }),
@@ -160,6 +160,19 @@ describe('need-gated lead experiment', () => {
     expect(result.lead).toEqual({ status: 'shadow', text: lead });
     const sent = (h.started.find(s => s.send)!.request.items as Array<{ draft: { drafts: { primary: string } } }>)[0]!.draft.drafts.primary;
     expect(sent).toBe(good.primary);
+    expect(state.leads).toHaveLength(0);
+  });
+  it.each([false, undefined])('keeps the plain reply when shared domain permission is %s', async allowNext => {
+    const siteContext = vi.fn(async () => ({ title: '路线', excerpt: '内容', stats: [] }));
+    const h = harness({ leadMode: async () => 'live', siteContext,
+      recovery: async () => ({ status: 'ready', code: 'READY', message: '', nextCheckAt: null, ...(allowNext === undefined ? {} : { limits: { domainBudget: { allowNext } } }) }),
+      readPacket: async path => path === 'search' ? { candidates: [{ sourceId: 'aaaaaaaaaaaa', url: 'https://www.nowcoder.com/discuss/1', title: ask.currentPost.title }] } : { prepared: [ask], items: [{ result: { contentAccess: 'full' } }] },
+      draft: async () => ({ draft: { ...good, lead } }) });
+    const state = seeded(30), result = await run(state, h.deps);
+    expect(result.outcome).toBe('published');
+    const sent = (h.started.find(s => s.send)!.request.items as Array<{ draft: { drafts: { primary: string } } }>)[0]!.draft.drafts.primary;
+    expect(sent).toBe(good.primary);
+    expect(siteContext).not.toHaveBeenCalled();
     expect(state.leads).toHaveLength(0);
   });
   it('live mode sends the lead once and records it against the budget', async () => {

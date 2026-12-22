@@ -22,7 +22,7 @@ const normalize = (value: string) => value.replace(/\s+/gu, '');
 export class NowcoderOperationsStore {
   private pending: Promise<unknown> = Promise.resolve();
   constructor(private readonly root: string, private readonly libraryRoot: string,
-    private readonly hooks: { beforePublication?: () => Promise<void>; afterPublication?: () => Promise<void>; admission?: PublicationAdmissionQueue } = {}) {}
+    private readonly hooks: { beforePublication?: (entry: NowcoderOperation) => Promise<void>; afterPublication?: () => Promise<void>; admission?: PublicationAdmissionQueue } = {}) {}
 
   private admit<T>(work: () => Promise<T>): Promise<T> { return this.hooks.admission ? this.hooks.admission.run(work) : work(); }
 
@@ -202,7 +202,7 @@ export class NowcoderOperationsStore {
       if (attempts.length >= 20) throw new HttpError(409, 'OPERATIONS_ATTEMPT_LIMIT', '发送尝试达到上限，请核对记录');
       // Admission and the durable attempt share this store's global serialization.
       // Existing-key inspection above never consumes another slot.
-      await this.hooks.beforePublication?.();
+      await this.hooks.beforePublication?.(entry);
       const now = new Date().toISOString();
       const publication: OperationPublication = { key: input.key, requestId, draftHash, requestedRevision: input.revision, state: 'dispatching', createdAt: now, updatedAt: now };
       const saved = await this.save({ ...entry, publicationAttempts: [...attempts, publication], revision: entry.revision + 1, updatedAt: now });
