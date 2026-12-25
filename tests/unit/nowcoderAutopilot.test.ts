@@ -122,7 +122,7 @@ describe('comment autopilot', () => {
 
 describe('need-gated lead experiment', () => {
   const ask = packet({ currentPost: { title: '【求助】双非 Java 后端想转 Agent，该做什么项目', body: '有一个点评项目，Java 基础还行，不知道 Agent 方向该怎么学、做什么项目能写进简历，求建议', images: [] } });
-  const lead = '这题我整理的 agent-journey.cn 面经里出现好几次，翻翻别人咋答';
+  const lead = '这题我整理的 Agent Journey 面经里出现好几次，翻翻别人咋答';
   const seeded = (n: number) => { const s = initialState(); s.published = Array.from({ length: n }, (_, i) => new Date(NOW - (i + 1) * 3_600_000).toISOString()); return s; };
 
   it('only treats posts that ask for help as lead opportunities', () => {
@@ -134,8 +134,8 @@ describe('need-gated lead experiment', () => {
     expect(lead.length).toBeGreaterThanOrEqual(LEAD_POLICY.minLength);
     expect(leadRejection(lead, ask, [])).toBeUndefined();
     expect(leadRejection('我整理 agent-journey', ask, [])).toBe('lead-length');
-    expect(leadRejection(lead.repeat(2).replace('agent-journey.cn', '那边'), ask, [])).toBe('lead-length');
-    expect(leadRejection(`${lead.replace('agent-journey.cn', '那边')}，详见 agent-journey.cn`, ask, [])).toBe('lead-domain-at-tail');
+    expect(leadRejection(lead.repeat(2).replace('Agent Journey', '那边'), ask, [])).toBe('lead-length');
+    expect(leadRejection(`${lead.replace('Agent Journey', '那边')}，详见 Agent Journey`, ask, [])).toBe('lead-domain-at-tail');
     expect(leadRejection(lead.replace('我整理的', '别人的'), ask, [])).toBe('lead-no-disclosure');
     expect(leadRejection(lead.replace('我整理的', '我在写的'), ask, [])).toBeUndefined();
     expect(leadRejection(`${lead}，注册就能用`, ask, [])).toBe('lead-call-to-action');

@@ -1,0 +1,20 @@
+import { describe, expect, it } from 'vitest';
+import { brandMentionCount, canonicalBrandOnly, hasBrandMention, hasBrandDisclosure, hasBrandSolicitation } from '../../packages/bridge/src/operations/brandMention.js';
+describe('Nowcoder brand accounting', () => {
+  it.each(['Agent Journey', 'AGENT JOURNEY', 'agent-journey.cn', 'https://www.agent-journey.cn/x', 'agent    journey', 'Ａｇｅｎｔ　Ｊｏｕｒｎｅｙ', 'Agent\u200b Journey', 'AgentJourney'])('counts %s conservatively', value => {
+    expect(hasBrandMention(value)).toBe(true);
+    expect(brandMentionCount(value)).toBe(1);
+    expect(canonicalBrandOnly(value)).toBe(value === 'Agent Journey');
+  });
+  it('requires a stated relationship and detects search solicitations', () => {
+    expect(hasBrandDisclosure('我维护的 Agent Journey 中有示例')).toBe(true);
+    expect(hasBrandDisclosure('别人推荐 Agent Journey')).toBe(false);
+    expect(hasBrandSolicitation('搜索 Agent Journey')).toBe(true);
+    expect(hasBrandSolicitation('我维护的 Agent Journey 里有示例')).toBe(false);
+  });
+  it('counts mixed old and new mentions and accepts non-promotional ordinary copy', () => {
+    expect(brandMentionCount('Agent Journey and agent-journey.cn')).toBe(2);
+    expect(canonicalBrandOnly('Agent Journey and agent-journey.cn')).toBe(false);
+    expect(canonicalBrandOnly('队列和缓存如何排查')).toBe(true);
+  });
+});

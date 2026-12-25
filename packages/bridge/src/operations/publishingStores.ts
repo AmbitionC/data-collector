@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { ARTICLE_POLICY } from '../articles/autopilot.js';
-import { LEAD_POLICY } from './autopilot.js';
+import { hasBrandMention, canonicalBrandOnly, hasBrandDisclosure, hasBrandSolicitation } from './brandMention.js';
+import { HttpError } from '../server/http.js';
 import { NOWCODER_ARTICLE_EDITOR_URL } from '@data-collector/shared';
 import { readCommentRoute } from './commentRoute.js';
 import { NowcoderOperationsStore } from './store.js';
@@ -9,7 +10,12 @@ import { NowcoderPublishingControl } from './publishingControl.js';
 import { PublicationAdmissionQueue } from './admission.js';
 import { NowcoderArticlesStore } from '../articles/store.js';
 
-const hasDomain = (text: string) => text.normalize('NFKC').replace(/[\u200b-\u200d\ufeff]/gu, '').toLowerCase().includes(LEAD_POLICY.domain);
+const hasDomain = hasBrandMention;
+const assertBrandCopy = (copy: string) => {
+  if (!canonicalBrandOnly(copy)) throw new HttpError(409, 'PUBLISH_BRAND_FORMAT', '新发布正文只允许完整品牌名 Agent Journey；不得用域名或变体规避审核');
+  if (hasBrandMention(copy) && !hasBrandDisclosure(copy)) throw new HttpError(409, 'PUBLISH_BRAND_DISCLOSURE', '品牌提及须如实明确维护关系');
+  if (hasBrandMention(copy) && hasBrandSolicitation(copy)) throw new HttpError(409, 'PUBLISH_BRAND_SOLICITATION', '品牌提及不得附搜索、访问或其他导流暗示');
+};
 const articleHasDomain = (copy: { title: string; body: string }) => hasDomain(copy.title) || hasDomain(copy.body);
 
 export function createNowcoderPublishingStores(config: { configDir: string; libraryRoot: string }) {
@@ -32,11 +38,18 @@ export function createNowcoderPublishingStores(config: { configDir: string; libr
   });
   // Both hooks run inside the same queue, immediately before writing the durable dispatching attempt.
   const operations = new NowcoderOperationsStore(join(config.configDir, 'nowcoder-operations'), config.libraryRoot, {
-    admission, beforePublication: entry => publishingControl.assertCapacity(1, false, hasDomain(entry.drafts!.primary)),
+    admission, beforePublication: async entry => {
+      const copy = entry.drafts!.primary;
+      await publishingControl.assertCapacity(1, false, hasDomain(copy));
+      assertBrandCopy(copy);
+    },
     afterPublication: async () => { await publishingControl.status(); },
   });
   const articles = new NowcoderArticlesStore(join(config.configDir, 'nowcoder-articles'), {
-    admission, beforePublication: entry => publishingControl.assertArticleCapacity(articleHasDomain(entry), entry.accountId),
+    admission, beforePublication: async entry => {
+      await publishingControl.assertArticleCapacity(articleHasDomain(entry), entry.accountId);
+      assertBrandCopy(entry.title + '\n' + entry.body);
+    },
     afterPublication: async () => { await publishingControl.articleStatus(); },
   });
   return { publishingControl, operations, articles };

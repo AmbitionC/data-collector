@@ -9,7 +9,7 @@ import { startBridge, type BridgeHandle } from '../../packages/bridge/src/server
 import { createTemporaryDirectoryTracker } from '../helpers/temp.js';
 const dirs = createTemporaryDirectoryTracker(), bridges: BridgeHandle[] = [], sockets: WebSocket[] = [];
 const token = 'article-integration-test-token-0000000000000';
-const draft = { schemaVersion: 1, title: '字节 Agent 全栈一面｜备考整理', body: '整理自不同公开记录，非本人面试经历\nAgent项目与SSE\nagent-journey.cn', browser: 'chrome', accountId: '544222414', provenance: 'compiled', sourceUrls: ['https://example.com/questions'] };
+const draft = { schemaVersion: 1, title: '字节 Agent 全栈一面｜备考整理', body: '整理自不同公开记录，非本人面试经历\nAgent项目与SSE\n我维护的 Agent Journey 里有练习', browser: 'chrome', accountId: '544222414', provenance: 'compiled', sourceUrls: ['https://example.com/questions'] };
 const identity = (id = draft.accountId) => ({ userId: id, nickname: '测试创作者', profileUrl: `https://www.nowcoder.com/users/${id}`, observedAt: new Date().toISOString() });
 afterEach(async () => { sockets.splice(0).forEach(s => s.terminate()); await Promise.all(bridges.splice(0).map(b => b.close())); await dirs.cleanup(); });
 async function setup(mode: 'normal' | 'challenge' | 'wrong-account' = 'normal', fetcher?: typeof fetch) {

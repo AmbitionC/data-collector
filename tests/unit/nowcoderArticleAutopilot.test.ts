@@ -24,7 +24,7 @@ describe('article autopilot', () => {
     expect((await run(state, deps)).outcome).toBe('not_due');
     expect(calls.filter(([p]) => p.endsWith('/publish'))).toHaveLength(1);
   });
-  it.each([false, undefined])('chooses a plain morning post when shared domain permission is %s', async allowNext => {
+  it.each([true, false, undefined])('chooses a plain morning post when shared domain permission is %s', async allowNext => {
     const { deps } = harness(), api = deps.api, prompts: string[] = [];
     deps.api = async (path, ...args) => path === '/limits' ? (allowNext === undefined ? {} : { domainBudget: { allowNext } }) : api(path, ...args);
     deps.generate = async prompt => { prompts.push(prompt); return { value: article }; };
@@ -34,9 +34,10 @@ describe('article autopilot', () => {
   });
   it('leaves the slot open when a comment consumes the last mention during article preparation', async () => {
     const state = initialArticleState(), { deps, calls } = harness(), api = deps.api;
+    deps.promotionAllowed = true;
     let reads = 0;
     deps.api = async (path, ...args) => path === '/limits' ? { domainBudget: { allowNext: ++reads === 1 } } : api(path, ...args);
-    deps.generate = async () => ({ value: { ...article, body: [body, '我在 agent-journey.cn 把这题拆了'].join('\n\n') } });
+    deps.generate = async () => ({ value: { ...article, body: [body, '我维护的 Agent Journey 里把这题拆了'].join('\n\n') } });
     const result = await run(state, deps);
     expect(calls.some(([p]) => p.endsWith('/publish'))).toBe(false);
     expect(result).toMatchObject({ outcome: 'no_article', detail: 'domain-share' });
@@ -238,7 +239,7 @@ describe('央国企 posts (2026-12-14 owner: reach the 国央企 audience alread
   const q = (id: string, module: string, stem: string, extra: Partial<SoeQuestion> = {}): SoeQuestion => ({ id, module, type: module, point: 'p', stem, options: { A: '甲', B: '乙', C: '丙', D: '丁' }, material: null, figs: [], ...extra });
   const bank = [q('icbc-001', '常识判断', '下列哪项属于宪法规定的公民基本权利（ ）'), q('icbc-002', '专业知识', '商业银行最主要的资金来源是（ ）'), q('icbc-003', '专业知识', 'TCP 协议工作在网络模型的哪一层（ ）'),
     q('icbc-004', '数量关系', '材料中，哪一数据是先验概率（ ）', { material: 'icbc-m5' }), q('icbc-005', '言语理解', '依次填入画横线部分最恰当的一项是（ ）')];
-  const soeBody = `这两天在刷工商银行的汇编卷，最大的感觉是专业知识占得比我想的多。\n\n专业知识 52 题，经济金融就有 40，常识判断 19 题，计算机 12 道。\n\n1. 下列哪项属于宪法规定的公民基本权利（ ）\nA. 甲 B. 乙 C. 丙 D. 丁\n\n2. 商业银行最主要的资金来源是（ ）\nA. 甲 B. 乙 C. 丙 D. 丁\n\n3. TCP 协议工作在网络模型的哪一层（ ）\nA. 甲 B. 乙 C. 丙 D. 丁\n\n${'第二题看着简单，但很容易把存款和借款混在一起，选之前先想清楚负债端到底靠什么。'.repeat(5)}\n\n这家的题我整理在 agent-journey.cn 上可以按模块刷。答案先不放，评论区对一下。`;
+  const soeBody = `这两天在刷工商银行的汇编卷，最大的感觉是专业知识占得比我想的多。\n\n专业知识 52 题，经济金融就有 40，常识判断 19 题，计算机 12 道。\n\n1. 下列哪项属于宪法规定的公民基本权利（ ）\nA. 甲 B. 乙 C. 丙 D. 丁\n\n2. 商业银行最主要的资金来源是（ ）\nA. 甲 B. 乙 C. 丙 D. 丁\n\n3. TCP 协议工作在网络模型的哪一层（ ）\nA. 甲 B. 乙 C. 丙 D. 丁\n\n${'第二题看着简单，但很容易把存款和借款混在一起，选之前先想清楚负债端到底靠什么。'.repeat(5)}\n\n这家的题我维护的 Agent Journey 里整理好了，按模块刷。答案先不放，评论区对一下。`;
   const soeArticle: GeneratedArticle = { decision: 'write', title: '工商银行笔试到底考些什么', body: soeBody, notes: '' };
   const numbers = new Set(['141', '14', '5', '40', '12', '19', '52']);
   it('runs only on Tuesday and Friday mornings', () => {
@@ -271,7 +272,7 @@ describe('央国企 posts (2026-12-14 owner: reach the 国央企 audience alread
     expect(calls.some(([p]) => p.endsWith('/publish'))).toBe(false);
   });
   it('writes the Tuesday morning post from the bank, then rotates to another paper', async () => {
-    const { deps, calls } = harness(); deps.now = () => TUE_AM; deps.generate = async () => ({ value: soeArticle });
+    const { deps, calls } = harness(); deps.now = () => TUE_AM; deps.generate = async () => ({ value: { ...soeArticle, body: soeArticle.body.replace('这家的题我维护的 Agent Journey 里整理好了，按模块刷。', '') } });
     deps.soe = { papers: async () => [paper, { ...paper, slug: 'abc', short: '农业银行', count: 108 }], questions: async () => bank };
     const state = initialArticleState();
     expect(await run(state, deps)).toMatchObject({ outcome: 'published', kind: 'soe', paper: 'icbc' });

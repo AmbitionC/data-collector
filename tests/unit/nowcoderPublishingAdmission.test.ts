@@ -144,7 +144,9 @@ it('uses only outgoing copy from both stores and refuses a stale linked draft be
     const a = await articles.savePreview(draft.id, { userId: accountId, nickname: '测试', profileUrl: 'https://www.nowcoder.com/users/' + accountId, observedAt: new Date().toISOString() });
     return () => articles.beginPublication(a.id, { revision: a.revision, contentHash: a.contentHash, browser, accountId, key: 'cross-store-article-key', send: true }, '12345678-1234-4234-8234-123456789013');
   };
-  await expect((await prepare('题单 agent-journey.cn'))()).rejects.toMatchObject({ code: 'PUBLISH_DOMAIN_SHARE' });
+  for (const title of ['题单 agent-journey.cn', '题单 Agent Journey', '题单 ＡＧＥＮＴ　ＪＯＵＲＮＥＹ']) {
+    await expect((await prepare(title))()).rejects.toMatchObject({ code: 'PUBLISH_DOMAIN_SHARE' });
+  }
   expect((await articles.list()).flatMap(e => e.publicationAttempts)).toHaveLength(0);
   const { entry, publication, dispatch } = await (await prepare('字节 Agent 备考整理'))();
   expect(dispatch).toBe(true);
