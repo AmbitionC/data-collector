@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { brandMentionCount, canonicalBrandOnly, hasBrandMention, hasBrandDisclosure, hasBrandSolicitation } from '../../packages/bridge/src/operations/brandMention.js';
 describe('Nowcoder brand accounting', () => {
-  it.each(['Agent Journey', 'AGENT JOURNEY', 'agent-journey.cn', 'https://www.agent-journey.cn/x', 'agent    journey', 'Ａｇｅｎｔ　Ｊｏｕｒｎｅｙ', 'Agent\u200b Journey', 'AgentJourney', 'Agent\u2060Journey', 'Agent\u00adJourney', 'Agent\u200eJourney', 'Agent·Journey', 'Agent Journey.com'])('counts %s conservatively', value => {
+  it.each(['Agent Journey', 'AGENT JOURNEY', 'agent-journey.cn', 'https://www.agent-journey.cn/x', 'agent    journey', 'Ａｇｅｎｔ　Ｊｏｕｒｎｅｙ', 'Agent\u200b Journey', 'AgentJourney', 'Agent\u2060Journey', 'Agent\u00adJourney', 'Agent\u200eJourney', 'Agent·Journey', 'Agent Journey.com', 'Agent\u034f Journey', 'Agent\ufe0f Journey', 'A\u034fgent Journey', 'Agent\u180bJourney', 'Agent\u3164Journey'])('counts %s conservatively', value => {
     expect(hasBrandMention(value)).toBe(true);
     expect(brandMentionCount(value)).toBe(1);
     expect(canonicalBrandOnly(value)).toBe(value === 'Agent Journey');

@@ -182,6 +182,13 @@ it('fences simultaneous comment and article promotion even with shared capacity,
   };
   const repeated = await updateComment('我维护的 Agent Journey 中有示例，Agent Journey 也有题');
   await expect(repeated()).rejects.toMatchObject({ code: 'PUBLISH_BRAND_REPEATED' });
+  for (const copy of ['我维护的 Agent\u034f Journey 有项目练习', '我维护的 Agent\ufe0f Journey 有项目练习']) {
+    await expect((await updateComment(copy))()).rejects.toMatchObject({ code: 'PUBLISH_BRAND_FORMAT' });
+    let disguised = await articles.import({ schemaVersion: 1, title: '备考题单', body: copy, browser, accountId, provenance: 'compiled', sourceUrls: [] });
+    disguised = await articles.savePreview(disguised.id, { userId: accountId, nickname: '测试', profileUrl: 'https://www.nowcoder.com/users/' + accountId, observedAt: new Date().toISOString() });
+    await expect(articles.beginPublication(disguised.id, { revision: disguised.revision, contentHash: disguised.contentHash, browser, accountId, key: 'disguised-brand-key', send: true }, randomUUID())).rejects.toMatchObject({ code: 'PUBLISH_BRAND_FORMAT' });
+    expect((await articles.get(disguised.id))?.publicationAttempts ?? []).toHaveLength(0);
+  }
   const brandComment = await updateComment('我维护的 Agent Journey 有项目练习');
   let a = await articles.import({ schemaVersion: 1, title: '备考题单', body: '我维护的 Agent Journey 有题目', browser, accountId, provenance: 'compiled', sourceUrls: [] });
   a = await articles.savePreview(a.id, { userId: accountId, nickname: '测试', profileUrl: 'https://www.nowcoder.com/users/' + accountId, observedAt: new Date().toISOString() });

@@ -1,6 +1,7 @@
 /** Conservative public copy accounting: variants never create fresh capacity. */
 export const NOWCODER_BRAND = 'Agent Journey';
-const normalized = (text: string) => text.normalize('NFKC').replace(/\p{Cf}/gu, '');
+// Cf alone misses combining grapheme joiners and variation selectors.
+const normalized = (text: string) => text.normalize('NFKC').replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, '');
 // Recognize historic domains, formatting marks, and punctuation between the words.
 // False positives intentionally reserve capacity rather than treating them as plain.
 const pattern = /agent[\s\p{P}\p{S}]*journey(?:\s*[.。｡]\s*[a-z][a-z0-9-]*)?/giu;
