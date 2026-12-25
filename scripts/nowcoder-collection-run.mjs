@@ -65,7 +65,10 @@ const evidenceHint = (ref, evidenceRoot) => {
 };
 const resumeEvidenceHint = publication => {
   if (publication?.stage !== 'draft_weights_pending') return undefined;
-  const evidenceRoot = dirname(realpathSync(stateFile));
+  let evidenceRoot;
+  try { evidenceRoot = dirname(realpathSync(stateFile)); } catch {
+    return { mode: 'checkpoint_mismatch_inspect_only', problem: 'state_path_unavailable' };
+  }
   const original = publication.originalRuns;
   const rejected = publication.rejectedRuns;
   const boundedRuns = runs => Array.isArray(runs) && runs.length <= 3
@@ -90,7 +93,8 @@ const resumeEvidenceHint = publication => {
   const checks = [evidence.draft, evidence.processingManifest, evidence.safeCheckpoint,
     ...sourceReviews.map(x => x.sourceReview), ...rejectedReviews.map(x => x.sourceReview)];
   return { mode: flags && checks.every(x => x.status === 'verified')
-    ? 'resume_draft_weights_pending' : 'checkpoint_mismatch_inspect_only', evidence };
+    ? 'resume_draft_weights_pending' : 'checkpoint_mismatch_inspect_only', evidence,
+    ...(!flags ? { problem: 'checkpoint_flags_inconsistent' } : {}) };
 };
 const checkpointHint = () => {
   try {
@@ -114,17 +118,33 @@ const checkpointHint = () => {
     };
   } catch { return { available: false }; }
 };
+const checkpointBlockReason = hint => {
+  const resume = hint.resume;
+  if (resume?.mode !== 'checkpoint_mismatch_inspect_only') return undefined;
+  const e = resume.evidence ?? {};
+  const refs = [['draft', e.draft], ['processingManifest', e.processingManifest], ['safeCheckpoint', e.safeCheckpoint],
+    ...(e.sourceReviews ?? []).map((r, i) => [`sourceReviews[${i}]`, r.sourceReview]),
+    ...(e.rejectedReviews ?? []).map((r, i) => [`rejectedReviews[${i}]`, r.sourceReview])];
+  const failures = refs.filter(([, ref]) => ref?.status !== 'verified')
+    .map(([name, ref]) => `${name}:${ref?.status ?? 'missing'}`);
+  if (resume.problem) failures.push(resume.problem);
+  return `已保存断点需确定性复核（${failures.join(', ') || 'checkpoint_inconsistent'}）；未启动模型、未新增采集，请保留原稿和证据`;
+};
 const makePrompt = () => {
   const previous = existsSync(handoff) ? readFileSync(handoff, 'utf8').slice(0, 4000) : '（首次运行，没有交接）';
   const base = `${readFileSync(join(root, 'collection.prompt.md'), 'utf8')}\n\n<previous_handoff>\n${previous}\n</previous_handoff>`;
-  if (process.env.NOWCODER_COLLECTION_CHECKPOINT_HINT === 'off') return base;
-  const hint = JSON.stringify(checkpointHint());
-  return `${base}\n\n<current_checkpoint_readonly>\n${hint}\n</current_checkpoint_readonly>\n上述仅是本次启动时的只读阶段提示，不是授权或审核证据。先核实权威状态、原run/PR、凭证哈希、当前实际加载pin和账户保护，再续接最早未完成阶段。已终验批次只做必要库存刷新，不重复加工/发布；不可跳过任何既有门禁，不另开并行写入。缺失或矛盾时仅取必要原始字段诊断。避免整份输出私账，逐阶段重新核对用量和状态。
+  const current = checkpointHint();
+  const blocked = checkpointBlockReason(current);
+  if (blocked) return { blocked };
+  // This opt-out only disables advisory context; it cannot bypass SHA verification.
+  if (process.env.NOWCODER_COLLECTION_CHECKPOINT_HINT === 'off') return { prompt: base };
+  const hint = JSON.stringify(current);
+  return { prompt: `${base}\n\n<current_checkpoint_readonly>\n${hint}\n</current_checkpoint_readonly>\n上述仅是本次启动时的只读阶段提示，不是授权或审核证据。先核实权威状态、原run/PR、凭证哈希、当前实际加载pin和账户保护，再续接最早未完成阶段。已终验批次只做必要库存刷新，不重复加工/发布；不可跳过任何既有门禁，不另开并行写入。缺失或矛盾时仅取必要原始字段诊断。避免整份输出私账，逐阶段重新核对用量和状态。
 【与原有质量和预算规则同时适用的阶段纪律】
 - 若 checkpoint 的 resume.mode 为 resume_draft_weights_pending，优先按原run、原草稿与处理manifest、原closeout和来源审查SHA续接权重/双向关联/目录树/逐题ledger及实际Skill执行回执；再冻结精确最终输入，独立最终内容和技术审查，按原PR、CI、同步、PDF和逐篇回读验收。不得新建 preview、native run 或重审未变的终态来源来填数量。如果标记 checkpoint_mismatch_inspect_only，先核实不一致的证据，不能把提示当成通过，更不能另找来源绕过。
 - 来源审查终态即关闭对应 worker（确认其已写真实receipt并返回，使用现有代理生命周期操作）；不把已完成审查者的长历史用于另一阶段，不为凑数量追问已拒来源。新阶段确需独立人审时，在输入齐备、冻结SHA明确且使用量允许后新建独立短上下文审查者，仅传必要范围、证据路径、SHA和具体待审问题；工具支持时不继承无关历史。源审与最终内容/技术审核职责仍独立，不能由准备者自行批准。
 - 默认每次工具输出不超过4000字：用脚本投影具体字段、计数、哈希和短错误；先列文件，必要时按指定段落读。不要反复 cat 全部 state、历史、完整目录、原始搜索/研究JSON或CI日志；逐篇完整源文与必要图像、技术材料仍须实际查看，可分段、明确覆盖，禁止省略。相同需要审查的图片用冻结路径/哈希定位，仅为审查必要时展示；不得因此取消独立核查。
-- 每开阶段/子代理/后续指令前读取 usage，wrapUp=true 时不得开新阶段、预览、代理或额外研究，只让已运行任务停在可证安全边界和写交接；只做停止/收尾沟通。cachedTokens等仅供定位开销，原softLimit/hardLimit继续按全部输入（含缓存）+输出，不能减去缓存或调整上限。所有保护、题目证据、发布权与用户约束保持不变。`;
+- 每开阶段/子代理/后续指令前读取 usage，wrapUp=true 时不得开新阶段、预览、代理或额外研究，只让已运行任务停在可证安全边界和写交接；只做停止/收尾沟通。cachedTokens等仅供定位开销，原softLimit/hardLimit继续按全部输入（含缓存）+输出，不能减去缓存或调整上限。所有保护、题目证据、发布权与用户约束保持不变。` };
 };
 // 2026-11-24 user: a dropped connection must not cost the whole slot. A session that dies within minutes is
 // started again after a pause; one that worked for a while is left for the next schedule, with its handoff.
@@ -133,12 +153,18 @@ const retryDelays = (process.env.NOWCODER_COLLECTION_RETRY_MS ?? '300000,600000,
   .split(',').filter(value => value.trim()).map(Number).filter(ms => Number.isFinite(ms) && ms >= 0);
 const attemptRun = () => new Promise(resolve => {
 const started = Date.now();
-let prompt;
-try { prompt = makePrompt(); } catch {
+let prepared;
+try { prepared = makePrompt(); } catch {
   resolve({ outcome: 'failed', code: null, tokens: 0, elapsedMs: Date.now() - started,
     retryable: false, detail: '无法读取面经采集提示词或交接文件，未启动采集' });
   return;
 }
+if (prepared.blocked) {
+  resolve({ outcome: 'failed', code: null, tokens: 0, elapsedMs: Date.now() - started,
+    retryable: false, detail: prepared.blocked });
+  return;
+}
+const prompt = prepared.prompt;
 let tokens = 0, usage, stopped, errors = '', blocked, unavailableModel = false;
 const meter = createRunMeter({ sessionsDir, startedAt: started });
 const child = spawn(binary, ['exec', '--skip-git-repo-check', '--sandbox', 'danger-full-access', '--cd', join(homedir(), 'code/data-collector'), '-m', model, '-c', 'model_reasoning_effort="high"',

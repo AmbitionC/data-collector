@@ -137,7 +137,7 @@ describe('nowcoder collection runner', () => {
     expect(prompts[1].length).toBeLessThan(3000);
   });
 
-  it.each([false, true])('resumes a saved draft from exact SHA-bound receipts or stops discovery on mismatch (%s)', async tampered => {
+  it.each([[false, false], [true, false], [true, true]])('resumes a saved draft or blocks on SHA mismatch (tampered=%s, hint disabled=%s)', async (tampered, hintDisabled) => {
     const stateFile = join(home, 'state.json');
     const e = join(home, 'evidence');
     mkdirSync(e);
@@ -166,10 +166,20 @@ describe('nowcoder collection runner', () => {
     if (tampered) writeFileSync(draft.path, 'unreviewed change');
     const capture = join(home, 'prompt.txt');
     codex(`fs.writeFileSync(${JSON.stringify(capture)}, fs.readFileSync(0,'utf8')); process.exitCode=0;`);
-    const { code } = await run({ NOWCODER_COLLECTION_STATE_FILE: stateFile });
+    const { code, entry } = await run({ NOWCODER_COLLECTION_STATE_FILE: stateFile, NOWCODER_COLLECTION_RETRY_MS: '0,0',
+      ...(hintDisabled ? { NOWCODER_COLLECTION_CHECKPOINT_HINT: 'off' } : {}) });
+    if (tampered) {
+      expect(code).toBe(1);
+      expect(entry).toMatchObject({ outcome: 'failed', tokens: 0, attempt: 0, retryable: false });
+      expect(entry.detail).toContain('draft:mismatch');
+      expect(existsSync(capture)).toBe(false);
+      expect(existsSync(join(home, 'args.json'))).toBe(false);
+      expect(existsSync(join(root, 'collection.lock'))).toBe(false);
+      return;
+    }
     expect(code).toBe(0);
     const prompt = readFileSync(capture, 'utf8');
-    expect(prompt).toContain(tampered ? '"mode":"checkpoint_mismatch_inspect_only"' : '"mode":"resume_draft_weights_pending"');
+    expect(prompt).toContain('"mode":"resume_draft_weights_pending"');
     expect(prompt).toContain('不得新建 preview、native run');
     expect(prompt).toContain('来源审查终态即关闭对应 worker');
     expect(prompt).toContain('默认每次工具输出不超过4000字');
