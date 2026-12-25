@@ -52,6 +52,100 @@ describe('codex run meter', () => {
 });
 
 describe('nowcoder collection runner', () => {
+  it.each([
+    ['', '', 'gpt-6.1-sol'],
+    ['  ', 'shared', 'shared'],
+    [' local ', 'shared', 'local'],
+  ])('selects the collection model (%j) before the shared model (%j)', async (local, shared, expected) => {
+    codex('process.exit(0);');
+    const { code } = await run({ NOWCODER_COLLECTION_MODEL: local, NOWCODER_AUTOPILOT_MODEL: shared });
+    expect(code).toBe(0);
+    const args: string[] = JSON.parse(readFileSync(join(home, 'args.json'), 'utf8'));
+    expect(args[args.indexOf('-m') + 1]).toBe(expected);
+  });
+
+  it.each([
+    "say({type:'turn.failed',error:{code:'model_not_found',message:'legacy model'}});",
+    "console.error('The selected model is not supported when using Codex with a ChatGPT account.');",
+  ])('does not retry an unavailable model even if the error scrolls out of the log (%s)', async failure => {
+    codex(failure + "console.error('x'.repeat(3000)); process.exitCode = 1;");
+    const { code, entry } = await run({ NOWCODER_COLLECTION_RETRY_MS: '0,0' });
+    expect(code).toBe(1);
+    expect(entry).toMatchObject({ outcome: 'failed', attempt: 0, tokens: 0 });
+    expect(entry.detail).toContain('NOWCODER_COLLECTION_MODEL');
+  });
+
+  it('retries a dropped connection only when a retry is configured', async () => {
+    codex("say({type:'turn.failed',error:{message:'stream disconnected'}}); process.exitCode=1;");
+    expect((await run()).entry).toMatchObject({ outcome: 'failed', attempt: 0 });
+    expect((await run({ NOWCODER_COLLECTION_RETRY_MS: '0' })).entry).toMatchObject({ outcome: 'failed', attempt: 1 });
+  });
+
+  it('checks for user restrictions again before retrying', async () => {
+    codex(`fs.writeFileSync(${JSON.stringify(join(home, 'cli.cjs'))}, "console.log(JSON.stringify({requiresUser:true,code:'VERIFICATION',message:'verify'}))"); process.exitCode = 1;`);
+    expect((await run({ NOWCODER_COLLECTION_RETRY_MS: '0' })).entry).toMatchObject({ outcome: 'needs_user', detail: 'VERIFICATION verify' });
+  });
+
+  it('does not start an unchecked run when recovery is unavailable', async () => {
+    script('cli.cjs', "console.log('not a recovery response');");
+    codex('process.exit(0);');
+    const { code, entry } = await run();
+    expect(code).toBe(1);
+    expect(entry).toMatchObject({ outcome: 'failed', tokens: 0 });
+    expect(existsSync(join(home, 'args.json'))).toBe(false);
+  });
+
+  it('supplies a bounded current checkpoint instead of raw historical state on each retry', async () => {
+    const stateFile = join(home, 'state.json');
+    const first = {
+      activeCollectionPublication: {
+        status: 'safe_checkpoint', stage: 'processing', publishedOrCounted: false,
+        automaticResume: false, pr: 88, originalRuns: [{ secret: 'RAW-SOURCE-MUST-NOT-ENTER-PROMPT' }],
+      },
+      collectorIdentityProjection: { refreshRequired: false, activeLoadedCommit: 'a'.repeat(40) },
+      sourceExclusions: Array.from({ length: 1000 }, () => 'RAW-HISTORY-MUST-NOT-ENTER-PROMPT'),
+    };
+    const completed = {
+      ...first, activeCollectionPublication: {
+        ...first.activeCollectionPublication, status: 'end_to_end_verified_inventory_refresh_pending',
+        stage: 'publication_complete', publishedOrCounted: true, roundClosed: true,
+        mergeSha: 'b'.repeat(40),
+      },
+      collectorIdentityProjection: { ...first.collectorIdentityProjection, refreshRequired: true },
+    };
+    writeFileSync(stateFile, JSON.stringify(first));
+    const capture = join(home, 'prompts.jsonl');
+    codex(`
+      const prompt = fs.readFileSync(0, 'utf8');
+      fs.appendFileSync(${JSON.stringify(capture)}, JSON.stringify(prompt) + '\\n');
+      if (fs.readFileSync(${JSON.stringify(capture)}, 'utf8').trim().split('\\n').length === 1) {
+        fs.writeFileSync(${JSON.stringify(stateFile)}, ${JSON.stringify(JSON.stringify(completed))});
+        say({type:'turn.failed',error:{message:'stream disconnected'}}); process.exitCode=1;
+      }
+    `);
+    const { code, entry } = await run({ NOWCODER_COLLECTION_RETRY_MS: '0', NOWCODER_COLLECTION_STATE_FILE: stateFile });
+    expect(code).toBe(0);
+    expect(entry.attempt).toBe(1);
+    const prompts = readFileSync(capture, 'utf8').trim().split('\n').map(line => JSON.parse(line) as string);
+    expect(prompts).toHaveLength(2);
+    expect(prompts[0]).toContain('"status":"safe_checkpoint"');
+    expect(prompts[1]).toContain('"status":"end_to_end_verified_inventory_refresh_pending"');
+    expect(prompts[1]).toContain('"refreshRequired":true');
+    expect(prompts[1]).not.toContain('RAW-SOURCE-MUST-NOT-ENTER-PROMPT');
+    expect(prompts[1]).not.toContain('RAW-HISTORY-MUST-NOT-ENTER-PROMPT');
+    expect(prompts[1].length).toBeLessThan(3000);
+  });
+
+  it('does not spawn a worker if the required collection prompt disappears', async () => {
+    rmSync(join(root, 'collection.prompt.md'));
+    codex('process.exit(0);');
+    const { code, entry } = await run({ NOWCODER_COLLECTION_RETRY_MS: '0,0' });
+    expect(code).toBe(1);
+    expect(entry).toMatchObject({ outcome: 'failed', tokens: 0, attempt: 0, retryable: false });
+    expect(existsSync(join(home, 'args.json'))).toBe(false);
+    expect(existsSync(join(root, 'collection.lock'))).toBe(false);
+  });
+
   it('stops a run that passes the token limit while it is still working', async () => {
     codex(`say({ type: 'thread.started', thread_id: 'root' });
 fs.writeFileSync(${JSON.stringify(join(folder(), 'a.jsonl'))}, ${JSON.stringify(meta('root') + used(5000))});
@@ -66,8 +160,10 @@ setInterval(() => {}, 1000);`);
   it('gives up early when usage cannot be read, and records usage when the time limit hits', async () => {
     codex(`say({ type: 'thread.started', thread_id: 'root' }); setInterval(() => {}, 1000);`);
     expect((await run({ NOWCODER_COLLECTION_UNMETERED_MS: '200' })).entry).toMatchObject({ outcome: 'usage_unreadable' });
-    writeFileSync(join(folder(), 'a.jsonl'), meta('root') + used(321));
-    expect((await run({ NOWCODER_COLLECTION_MAX_MS: '600' })).entry).toMatchObject({ outcome: 'time_limit', tokens: 321 });
+    // The meter intentionally ignores stale sessions. Create usage in the child, after preflight.
+    codex(`fs.writeFileSync(${JSON.stringify(join(folder(), 'a.jsonl'))}, ${JSON.stringify(meta('root') + used(321))});
+say({ type: 'thread.started', thread_id: 'root' }); setInterval(() => {}, 1000);`);
+    expect((await run({ NOWCODER_COLLECTION_MAX_MS: '2000' })).entry).toMatchObject({ outcome: 'time_limit', tokens: 321 });
   });
 
   it('keeps the reason a run failed', async () => {

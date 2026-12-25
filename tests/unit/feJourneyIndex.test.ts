@@ -197,6 +197,48 @@ describe('FeJourneyCandidateIndex', () => {
     expect(catalog.entries).toHaveLength(4);
   });
 
+  it('does not discard a verified interview candidate on a weak near-match to a C-grade source', async () => {
+    const root = await temporaryDirectories.create('fe-journey-index-evidence-boundary-');
+    const index = await FeJourneyCandidateIndex.open(root);
+    const candidate = {
+      ...nowcoderDocument('6102', [
+        '我参加了腾讯 Agent 开发一面，面试时间是8月18日。',
+        '1. 如何校验工具参数？',
+        '2. 任务重试怎样保证幂等？',
+        '3. 怎样隔离并行工具的状态？',
+        '4. 如何检测输出里的错误引用？',
+      ].join('')),
+      title: '腾讯 Agent 开发一面面经',
+      author: '合成候选人',
+      publishedAt: '2026-08-18T15:39:00.000Z',
+      sourceMetadata: { contentAccess: 'full' },
+    };
+    const fresh = index.prepare(candidate).document;
+    expect(['A', 'B']).toContain(fresh.sourceMetadata?.evidenceGrade);
+    const score = fresh.feJourney!;
+    // Synthetic catalog hash with precisely the observed threshold distance (12).
+    // The content fingerprint is deliberately distinct; no question hash is present.
+    const oldUrl = 'https://www.nowcoder.com/discuss/6101';
+    const oldId = stableContentId(oldUrl);
+    const oldHash = (BigInt('0x' + score.contentHash) ^ 1n).toString(16).padStart(16, '0');
+    const oldSim = (BigInt('0x' + score.simHash) ^ 0xfffn).toString(16).padStart(16, '0');
+    await mkdir(join(root, '_catalog'), { recursive: true });
+    await writeFile(join(root, '_catalog', 'fe-journey.json'), JSON.stringify({
+      version: 1,
+      entries: [{
+        id: oldId, source: 'nowcoder', url: oldUrl,
+        contentHash: oldHash, simHash: oldSim, company: fresh.sourceMetadata?.company,
+        authorKey: '合成候选人', evidenceGrade: 'C', questionCount: 3,
+        clusterId: 'cluster-old-c', representativeId: oldId,
+        qualityScore: 0, updatedAt: '2026-08-17T00:00:00.000Z',
+      }],
+    }));
+    const reloaded = await FeJourneyCandidateIndex.open(root);
+    const prepared = reloaded.prepare(candidate).document;
+    expect(prepared.feJourney?.duplicateOf).toBeUndefined();
+    expect(prepared.feJourney?.clusterId).not.toBe('cluster-old-c');
+  });
+
   it('keeps near-similar interview lists separate across companies and authors', async () => {
     const root = await temporaryDirectories.create('fe-journey-index-source-boundary-');
     const index = await FeJourneyCandidateIndex.open(root);
