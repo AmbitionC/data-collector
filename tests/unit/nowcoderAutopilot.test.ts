@@ -153,7 +153,7 @@ describe('need-gated lead experiment', () => {
     expect(leadBudgetClosed(share, NOW)).toBe('weekly-share');
   });
   it('shadow mode publishes the link-free text and logs the lead', async () => {
-    const h = harness({ readPacket: async path => path === 'search' ? { candidates: [{ sourceId: 'aaaaaaaaaaaa', url: 'https://www.nowcoder.com/discuss/1', title: '双非 Java 后端想转 Agent，求建议' }] } : { prepared: [ask], items: [{ result: { contentAccess: 'full' } }] },
+    const h = harness({ promotionAllowed: true, siteContext: async () => ({ title: '路线', excerpt: '内容', stats: [] }), readPacket: async path => path === 'search' ? { candidates: [{ sourceId: 'aaaaaaaaaaaa', url: 'https://www.nowcoder.com/discuss/1', title: '双非 Java 后端想转 Agent，求建议' }] } : { prepared: [ask], items: [{ result: { contentAccess: 'full' } }] },
       draft: async () => ({ draft: { ...good, lead } }) });
     const state = seeded(30), result = await run(state, h.deps);
     expect(result.outcome).toBe('published');
@@ -164,7 +164,7 @@ describe('need-gated lead experiment', () => {
   });
   it.each([false, undefined])('keeps the plain reply when shared domain permission is %s', async allowNext => {
     const siteContext = vi.fn(async () => ({ title: '路线', excerpt: '内容', stats: [] }));
-    const h = harness({ leadMode: async () => 'live', siteContext,
+    const h = harness({ leadMode: async () => 'live', promotionAllowed: true, siteContext,
       recovery: async () => ({ status: 'ready', code: 'READY', message: '', nextCheckAt: null, ...(allowNext === undefined ? {} : { limits: { domainBudget: { allowNext } } }) }),
       readPacket: async path => path === 'search' ? { candidates: [{ sourceId: 'aaaaaaaaaaaa', url: 'https://www.nowcoder.com/discuss/1', title: ask.currentPost.title }] } : { prepared: [ask], items: [{ result: { contentAccess: 'full' } }] },
       draft: async () => ({ draft: { ...good, lead } }) });
@@ -177,7 +177,7 @@ describe('need-gated lead experiment', () => {
   });
   it('live mode sends the lead once and records it against the budget', async () => {
     const prompts: string[] = [];
-    const h = harness({ leadMode: async () => 'live', siteContext: async () => ({ title: '从零到 Agent 工程师的学习路线', excerpt: '第一阶段：把现有接口改成工具', stats: ['站内 243 篇面经里，120 篇问到了 Agent'] }), readPacket: async path => path === 'search' ? { candidates: [{ sourceId: 'aaaaaaaaaaaa', url: 'https://www.nowcoder.com/discuss/1', title: '双非 Java 后端想转 Agent，求建议' }] } : { prepared: [ask], items: [{ result: { contentAccess: 'full' } }] },
+    const h = harness({ leadMode: async () => 'live', promotionAllowed: true, siteContext: async () => ({ title: '从零到 Agent 工程师的学习路线', excerpt: '第一阶段：把现有接口改成工具', stats: ['站内 243 篇面经里，120 篇问到了 Agent'] }), readPacket: async path => path === 'search' ? { candidates: [{ sourceId: 'aaaaaaaaaaaa', url: 'https://www.nowcoder.com/discuss/1', title: '双非 Java 后端想转 Agent，求建议' }] } : { prepared: [ask], items: [{ result: { contentAccess: 'full' } }] },
       draft: async prompt => { prompts.push(prompt); return { draft: { ...good, lead } }; } });
     const state = seeded(30), result = await run(state, h.deps);
     expect(prompts[0]).toContain('<site_page title="从零到 Agent 工程师的学习路线">');
@@ -191,15 +191,18 @@ describe('need-gated lead experiment', () => {
   });
   it('asks for no lead when no real site page matches', async () => {
     const prompts: string[] = [];
-    const h = harness({ leadMode: async () => 'live', siteContext: async () => undefined, readPacket: async path => path === 'search' ? { candidates: [{ sourceId: 'aaaaaaaaaaaa', url: 'https://www.nowcoder.com/discuss/1', title: '双非 Java 后端想转 Agent，求建议' }] } : { prepared: [ask], items: [{ result: { contentAccess: 'full' } }] },
-      draft: async prompt => { prompts.push(prompt); return { draft: good }; } });
+    const h = harness({ leadMode: async () => 'live', promotionAllowed: true, siteContext: async () => undefined, readPacket: async path => path === 'search' ? { candidates: [{ sourceId: 'aaaaaaaaaaaa', url: 'https://www.nowcoder.com/discuss/1', title: '双非 Java 后端想转 Agent，求建议' }] } : { prepared: [ask], items: [{ result: { contentAccess: 'full' } }] },
+      draft: async prompt => { prompts.push(prompt); return { draft: { ...good, lead } }; } });
     const state = seeded(30), result = await run(state, h.deps);
+    expect(result.lead).toEqual({ status: 'ineligible:site-unverified' });
+    const sent = (h.started.find(s => s.send)!.request.items as Array<{ draft: { drafts: { primary: string } } }>)[0]!.draft.drafts.primary;
+    expect(sent).toBe(good.primary);
     expect(prompts[0]).toContain('lead 一律为空串');
     expect(result.outcome).toBe('published'); // no matching page: the turn becomes an ordinary comment
     expect(state.leads).toHaveLength(0);
   });
   it('never links on a post that is not asking for help', async () => {
-    const h = harness({ leadMode: async () => 'live', siteContext: async () => ({ title: 't', excerpt: 'e', stats: [] }), draft: async () => ({ draft: { ...good, lead } }) });
+    const h = harness({ leadMode: async () => 'live', promotionAllowed: true, siteContext: async () => ({ title: 't', excerpt: 'e', stats: [] }), draft: async () => ({ draft: { ...good, lead } }) });
     const state = seeded(30), result = await run(state, h.deps);
     expect(result.outcome).toBe('published');
     expect(result.lead).toEqual({ status: 'ineligible:no-stated-need' });
@@ -207,7 +210,7 @@ describe('need-gated lead experiment', () => {
   });
   it('needs four ordinary comments between leads', async () => {
     const at = (hours: number) => new Date(NOW - hours * 3_600_000).toISOString();
-    const one = async (since: number) => { const s = initialState(); s.nextKind = 'normal'; s.leads = [{ at: at(10), sourceId: 'l' }]; s.published = [at(10), ...Array.from({ length: since }, (_, i) => at(i + 1))]; await run(s, harness({ leadMode: async () => 'live' }).deps); return s.nextKind; };
+    const one = async (since: number) => { const s = initialState(); s.nextKind = 'normal'; s.leads = [{ at: at(10), sourceId: 'l' }]; s.published = [at(10), ...Array.from({ length: since }, (_, i) => at(i + 1))]; await run(s, harness({ leadMode: async () => 'live', promotionAllowed: true }).deps); return s.nextKind; };
     expect(await one(2)).toBe('normal');
     expect(await one(3)).toBe('lead');
   });
@@ -216,7 +219,7 @@ describe('need-gated lead experiment', () => {
     expect(leadRejection(lead, ask, [{ text: '线程池参数得结合业务流量压测，背景知识在我整理的 agent-journey.cn 单独写过，可以对照着想', at: new Date(NOW).toISOString() }])).toBe('lead-repeats-own-phrasing');
   });
   it('hands the turn to an ordinary comment when there is no candidate at all', async () => {
-    const h = harness({ leadMode: async () => 'live', readPacket: async () => ({ candidates: [] }) }), state = seeded(30);
+    const h = harness({ leadMode: async () => 'live', promotionAllowed: true, readPacket: async () => ({ candidates: [] }) }), state = seeded(30);
     expect((await run(state, h.deps)).outcome).toBe('no_opportunity');
     expect(state.nextAt).toBe(new Date(NOW + COMMENT_POLICY.noOpportunityDelayMs).toISOString());
     expect(h.started.filter(s => s.request.kind === 'search')).toHaveLength(1);
@@ -254,7 +257,7 @@ describe('need-gated lead experiment', () => {
   it('covers hot posts first, even with images or an earlier skip, and never lets them go unanswered for a link', async () => {
     const hotPost = packet({ currentPost: { title: '大家offer都是什么时候收到的？', body: '想问问大家都是几月收到的', images: ['i'] } });
     const prompts: string[] = [];
-    const h = harness({ leadMode: async () => 'live', hotList: async () => [{ sourceId: 'cccccccccccc', url: 'https://www.nowcoder.com/discuss/3', title: '大家offer都是什么时候收到的？', hot: 4570 }],
+    const h = harness({ leadMode: async () => 'live', promotionAllowed: true, hotList: async () => [{ sourceId: 'cccccccccccc', url: 'https://www.nowcoder.com/discuss/3', title: '大家offer都是什么时候收到的？', hot: 4570 }],
       readPacket: async path => path === 'search' ? { candidates: [] } : { prepared: [hotPost], items: [{ result: { contentAccess: 'full' } }] },
       draft: async prompt => { prompts.push(prompt); return { draft: good }; } });
     const state = seeded(30); state.excluded.cccccccccccc = 'model-skip';
@@ -266,7 +269,7 @@ describe('need-gated lead experiment', () => {
   });
   it('on a lead turn tries a help-seeking post before the hot list', async () => {
     const old = new Date(NOW - 10 * 3_600_000).toISOString();
-    const h = harness({ leadMode: async () => 'live', hotList: async () => [{ sourceId: 'cccccccccccc', url: 'https://www.nowcoder.com/discuss/3', title: '月薪8k，很丢人吗？', hot: 1429 }],
+    const h = harness({ leadMode: async () => 'live', promotionAllowed: true, hotList: async () => [{ sourceId: 'cccccccccccc', url: 'https://www.nowcoder.com/discuss/3', title: '月薪8k，很丢人吗？', hot: 1429 }],
       readPacket: async path => path === 'search' ? { candidates: [{ sourceId: 'dddddddddddd', url: 'https://www.nowcoder.com/discuss/4', title: 'Java后端如何转AI应用开发，求建议', publishedAt: old }] } : { prepared: [packet()], items: [{ result: { contentAccess: 'full' } }] } });
     const state = seeded(30); state.nextKind = 'lead';
     await run(state, h.deps);
@@ -283,7 +286,7 @@ describe('need-gated lead experiment', () => {
   });
   it('never asks for a lead on ordinary posts or when switched off', async () => {
     const prompts: string[] = [];
-    const h = harness({ leadMode: async () => 'live', draft: async prompt => { prompts.push(prompt); return { draft: { ...good, lead } }; } });
+    const h = harness({ leadMode: async () => 'live', promotionAllowed: true, draft: async prompt => { prompts.push(prompt); return { draft: { ...good, lead } }; } });
     const normalTurn = seeded(30); normalTurn.nextKind = 'normal';
     const result = await run(normalTurn, h.deps);
     expect(prompts[0]).not.toContain('lead 的要求');
@@ -292,4 +295,14 @@ describe('need-gated lead experiment', () => {
     const off = harness({ leadMode: async () => 'off' });
     expect((await run(seeded(30), off.deps)).lead).toEqual({ status: 'off' });
   });
+});
+
+it('legacy live mode cannot authorize an automated brand comment when policy approval is missing', async () => {
+  const h = harness({ leadMode: async () => 'live', draft: async () => ({ draft: { ...good, lead: '我维护的 Agent Journey 有项目练习' } }) });
+  const state = initialState();
+  const result = await run(state, h.deps);
+  expect(result.lead).toMatchObject({ status: 'off' });
+  expect(result.outcome).toBe('published');
+  const sent = (h.started.find(s => s.send)!.request.items as Array<{ draft: { drafts: { primary: string } } }>)[0]!.draft.drafts.primary;
+  expect(sent).toBe(good.primary);
 });

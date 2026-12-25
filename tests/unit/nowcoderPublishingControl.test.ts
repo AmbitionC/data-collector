@@ -197,3 +197,31 @@ it('excludes expired, rejected, other-account and unconfirmed plain content, res
   expect((await control.status()).domainBudget).toMatchObject({ counted: 2, withDomain: 1, unconfirmedWithDomain: 1, allowNext: false });
   expect((await control.articleStatus()).domainBudget).toEqual((await control.status()).domainBudget);
 });
+it('gives transient access restriction only a persisted 30 minute backoff', async () => {
+  const c = await fixture();
+  await c.control.observeAccessRestriction('comment', randomUUID(), 'ACCESS_RESTRICTED');
+  await expect(c.reopen().assertCapacity()).rejects.toMatchObject({ code: 'PUBLISH_ACCESS_BACKOFF' });
+  await expect(c.reopen().assertArticleCapacity()).resolves.toBeUndefined();
+  c.at(base + 30 * 60_000);
+  await expect(c.reopen().assertCapacity()).resolves.toBeUndefined();
+});
+it('holds an explicitly restricted shared account indefinitely, with ordinary verification clear unable to release it', async () => {
+  const { NowcoderPublishingControl } = await import('../../packages/bridge/src/operations/publishingControl.js');
+  const c = await fixture(); let now = base; const accountId = '123456';
+  const make = () => new NowcoderPublishingControl(c.path, async () => [], { now: () => now, sharedAccount: () => true, commentRoute: () => ({ accountId, since: new Date(base - 1).toISOString() }), articleAccountId: accountId });
+  const control = make();
+  const pending = control.observeAccessRestriction('comment', randomUUID(), 'ACCOUNT_RESTRICTED');
+  expect(control.accessPendingFor('comment')).toBe(true); expect(control.accessPendingFor('article')).toBe(true);
+  await pending;
+  await expect(make().assertArticleCapacity()).rejects.toMatchObject({ code: 'PUBLISH_ACCOUNT_RESTRICTED' });
+  const paused = await control.pause({ sourceUrl, requestId: randomUUID() });
+  await control.clearVerification(paused.id);
+  now += 31 * 24 * 60 * 60_000;
+  await expect(make().assertCapacity()).rejects.toMatchObject({ code: 'PUBLISH_ACCOUNT_RESTRICTED' });
+  await expect(make().assertArticleCapacity()).rejects.toMatchObject({ code: 'PUBLISH_ACCOUNT_RESTRICTED' });
+});
+it('recovers explicit account restriction from old durable attempt if pause write failed', async () => {
+  const c = await fixture([event(base - 3600_000, { state: 'rejected', attentionCode: 'ACCOUNT_RESTRICTED' })]);
+  await expect(c.control.assertCapacity()).rejects.toMatchObject({ code: 'PUBLISH_ACCOUNT_RESTRICTED' });
+  await expect(c.reopen().assertCapacity()).rejects.toMatchObject({ code: 'PUBLISH_ACCOUNT_RESTRICTED' });
+});

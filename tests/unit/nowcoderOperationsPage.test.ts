@@ -525,3 +525,11 @@ it('still refuses continuously changing semantic content even when loading place
  const pending = runNowcoderOperationPage({ kind: 'context', url, maxPages: 1 }); await vi.runAllTimersAsync();
  expect(await pending).toMatchObject({ kind: 'attention', code: 'CONTEXT_NOT_STABLE', submission: 'not_attempted' });
 });
+it('distinguishes visible current-account restriction from a temporary HTTP access page', async () => {
+  document.body.insertAdjacentHTML('beforeend', '<div role="alert">您的账号已被禁言</div>');
+  expect(await runNowcoderOperationPage({ kind: 'context', url, maxPages: 1 })).toMatchObject({ kind: 'attention', code: 'ACCOUNT_RESTRICTED', submission: 'not_attempted' });
+  document.querySelector('[role=alert]')!.remove();
+  document.title = '429 请求过于频繁';
+  try { expect(await runNowcoderOperationPage({ kind: 'context', url, maxPages: 1 })).toMatchObject({ kind: 'attention', code: 'ACCESS_RESTRICTED', submission: 'not_attempted' }); }
+  finally { document.title = ''; }
+});

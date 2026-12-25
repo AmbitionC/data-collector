@@ -21,10 +21,12 @@ export class NowcoderOperationsActivity {
   isPublishing(id: string): boolean { return this.publishing.has(id); }
 
   async assertSiteAccess(): Promise<void> {
+    await this.publishingControl?.assertAccountAccess('comment');
     if (verificationBlocks((await this.publishingControl?.status())?.verification, 'comment')) throw new HttpError(409, 'PUBLISH_VERIFICATION_PAUSED', '牛客验证尚待处理，请完成原页验证后显式核验恢复');
   }
 
   private async observeVerification(result: NowcoderOperationResult, sourceUrl: string, requestId: string, opportunityId?: string, key?: string): Promise<void> {
+    if (result.kind === 'attention') await this.publishingControl?.observeAccessRestriction('comment', requestId, result.code);
     if (result.kind === 'attention' && result.code === 'VERIFICATION_REQUIRED') {
       await this.publishingControl?.pause({ sourceUrl, requestId, ...(opportunityId ? { opportunityId } : {}), ...(key ? { key } : {}) });
     }
@@ -78,7 +80,9 @@ export class NowcoderOperationsActivity {
       try {
         // No await between the final in-memory pause fence and dispatch. A
         // concurrent context result may establish a pause while journaling.
-        result = this.publishingControl?.verificationPendingFor('comment')
+        result = this.publishingControl?.accessPendingFor('comment')
+          ? { kind: 'attention', code: 'PUBLISH_ACCOUNT_ACCESS_PAUSED', message: '账号访问受限，未点击发送；须核实解除', submission: 'not_attempted' }
+          : this.publishingControl?.verificationPendingFor('comment')
           ? { kind: 'attention', code: 'PUBLISH_VERIFICATION_PAUSED', message: '发送前已出现待处理验证，本条未点击发送；请完成原页验证后核验恢复', submission: 'not_attempted' }
           : await this.transport.execute({ kind: 'publish', url: started.entry.canonicalUrl,
             text: started.entry.drafts!.primary, expected: started.entry.conversation!.snapshot }, started.publication.requestId);

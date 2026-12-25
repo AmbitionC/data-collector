@@ -101,6 +101,8 @@ export interface AutopilotDeps {
   /** Site-wide hot list (2026-11-10 user: comment on hot posts first for exposure). */
   hotList?(): Promise<Candidate[]>;
   leadMode(): Promise<LeadMode>;
+  /** Explicit policy decision, not legacy leadMode. Production does not grant it. */
+  promotionAllowed?: boolean;
   /** When a post by the same account makes this hour's comment wait; null when none is near. */
   postHold?(now: number): Promise<number | null>;
   /** When comments moved to the current account; undefined for the original one. */
@@ -325,7 +327,8 @@ export async function tick(state: AutopilotState, deps: AutopilotDeps, options: 
   if (state.drafts.day !== day) state.drafts = { day, count: 0 };
   const stamp = day.replaceAll('-', ''), mode = live ? 'ap' : 'dry';
   const skipped: Array<{ sourceId: string; reason: string }> = [];
-  const leadMode = await deps.leadMode().catch((): LeadMode => 'off');
+  const requestedLeadMode = await deps.leadMode().catch((): LeadMode => 'off');
+  const leadMode: LeadMode = live && deps.promotionAllowed !== true ? 'off' : requestedLeadMode;
   const leadSince = deps.leadSince?.();
   // Missing status (including an older Bridge) never grants a live domain mention.
   const domainBlocked = live && leadMode === 'live' && recovery.limits?.domainBudget?.allowNext !== true;
@@ -378,9 +381,10 @@ export async function tick(state: AutopilotState, deps: AutopilotDeps, options: 
       if (state.drafts.count >= COMMENT_POLICY.maxDraftsPerDay) return finish({ outcome: 'draft_budget_reached', skipped }, deps.now() + 3_600_000);
       state.drafts.count++; await saveState(state);
       let drafted: DraftResult;
-      const leadGate = leadMode === 'off' ? 'off' : domainBlocked ? 'domain-share'
+      let leadGate = leadMode === 'off' ? 'off' : domainBlocked ? 'domain-share'
         : (state.nextKind === 'normal' && live) ? 'ordinary-turn' : leadIneligibility(packet) ?? (leadMode === 'live' && live ? leadBudgetClosed(state, deps.now(), leadSince) : undefined);
       const site = leadGate === undefined && deps.siteContext ? await deps.siteContext(packet).catch(() => undefined) : undefined;
+      if (leadGate === undefined && !site) leadGate = 'site-unverified';
       const shape = (deps.shape ?? pickShape)(`${candidate.sourceId}:${stamp}`);
       try { drafted = await deps.draft(buildPrompt(packet, state.recent, leadGate === undefined && !!site, site, !!candidate.hot, shape)); }
       catch (error) { throw new TechnicalFailure(`起草失败：${error instanceof Error ? error.message : 'unknown'}`); }

@@ -51,6 +51,11 @@ export async function runNowcoderArticlePage(action: ArticlePageAction): Promise
     if ([...document.querySelectorAll('.login-modal,.nc-login-modal,[class*="login-container"],form[action*="login"]')].some(visible)
       || /^(登录|注册登录|Login|Sign in)(?:\s|[-—|]|$)/iu.test(document.title)
       || /^\/login(?:\/|$)/u.test(location.pathname)) return attention('LOGIN_REQUIRED', '牛客登录已失效，请在保留的页面登录');
+    const accountRestriction = /(?:您的|你的|当前)账号(?:已被|被|已|因.{0,30})?(?:禁言|封禁|限制发言|禁止发言|禁止发帖|禁止评论)/u;
+    if (accountRestriction.test(document.title)
+      || [...document.querySelectorAll('[role="alert"],[role="alertdialog"],.el-message,.ant-message-notice,.nc-toast')].some(node => visible(node) && accountRestriction.test(node.textContent ?? ''))) {
+      return attention('ACCOUNT_RESTRICTED', '牛客明确提示当前账号被限制发言，暂停发布');
+    }
     if (/^(403|429|Forbidden|Access Denied|请求过于频繁|访问被拒绝)/iu.test(document.title)
       || [...document.querySelectorAll('.access-denied,.forbidden,[data-status="403"],[data-status="429"]')].some(visible)) return attention('ACCESS_RESTRICTED', '牛客限制了当前访问，操作已停止');
     return undefined;

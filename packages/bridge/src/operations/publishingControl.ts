@@ -16,9 +16,15 @@ const historyEntry = z.object({ opportunityId: z.union([operationIdSchema, artic
 }).refine(e => e.channel === 'article' ? e.opportunityId.startsWith('article-') && !!e.browser && !!e.accountId : e.opportunityId.startsWith('ops-'), '历史所属渠道不符');
 export type PublishingHistoryEntry = z.input<typeof historyEntry>;
 type HistoryEvent = z.output<typeof historyEntry>;
+const accessRestrictionSchema = z.object({
+  channel: z.enum(['comment', 'article']), accountId: nowcoderAccountIdSchema.optional(),
+  detectedAt: z.string().datetime(), requestId: z.string().uuid(), until: z.string().datetime().nullable(),
+}).strict();
+type AccessRestriction = z.infer<typeof accessRestrictionSchema>;
 const stateSchema = z.object({
   schemaVersion: z.literal(1), policy: nowcoderPublishingPolicySchema,
   verification: nowcoderVerificationPauseSchema.nullable(),
+  accessRestrictions: z.array(accessRestrictionSchema).max(1000).default([]),
   clearedRequestIds: z.array(z.string().uuid()).max(40_000),
   knownRequestIds: z.array(z.string().uuid()).max(40_000).default([]),
 }).strict();
@@ -38,6 +44,7 @@ export class NowcoderPublishingControl {
   private pending: Promise<unknown> = Promise.resolve();
   private seenFile = false;
   private memoryPause: NowcoderVerificationPause | undefined;
+  private memoryRestrictions: AccessRestriction[] = [];
   private observedPauseEpoch = { comment: 0, article: 0 };
   private clearedPauseEpoch = { comment: 0, article: 0 };
   /** Synchronous fence before dispatch, per channel: the other account's captcha does not stop this one. */
@@ -53,6 +60,30 @@ export class NowcoderPublishingControl {
     this.sharedAccount = options.sharedAccount ?? (() => false);
     this.now = options.now ?? Date.now;
     this.sleep = options.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms)));
+  }
+  private accessBlocked(channel: NowcoderPublishingChannel, accountId?: string): AccessRestriction | undefined {
+    const routeAccount = (() => { try { return this.options.commentRoute?.()?.accountId; } catch { return undefined; } })();
+    const target = accountId ?? (channel === 'comment' ? routeAccount : this.options.articleAccountId);
+    return this.memoryRestrictions.find(r => (r.until === null || Date.parse(r.until) > this.now())
+      && (r.channel === channel || (!!r.accountId && r.accountId === target) || (!r.accountId && this.sharedAccount())));
+  }
+  accessPendingFor(channel: NowcoderPublishingChannel, accountId?: string): boolean { return !!this.accessBlocked(channel, accountId); }
+  private assertAccess(channel: NowcoderPublishingChannel, accountId?: string): void {
+    const r = this.accessBlocked(channel, accountId);
+    if (r) throw new HttpError(r.until ? 429 : 409, r.until ? 'PUBLISH_ACCESS_BACKOFF' : 'PUBLISH_ACCOUNT_RESTRICTED',
+      r.until ? `牛客访问受限，暂停至 ${r.until} 后再核对，不切换账号；未发送` : '牛客当前账号明确受限，暂停发布；须独立核实解除依据并人工复核，不自动解除或切号');
+  }
+  async assertAccountAccess(channel: NowcoderPublishingChannel, accountId?: string): Promise<void> {
+    await this.serialize(async () => { await this.read(); this.assertAccess(channel, accountId); });
+  }
+  async observeAccessRestriction(channel: NowcoderPublishingChannel, requestId: string, code: string, accountId?: string): Promise<void> {
+    if (code !== 'ACCOUNT_RESTRICTED' && code !== 'ACCESS_RESTRICTED') return;
+    const at = this.now(), routeAccount = (() => { try { return this.options.commentRoute?.()?.accountId; } catch { return undefined; } })();
+    const bound = accountId ?? (channel === 'comment' ? routeAccount : this.options.articleAccountId);
+    const restriction: AccessRestriction = { channel, ...(bound ? { accountId: bound } : {}), requestId,
+      detectedAt: new Date(at).toISOString(), until: code === 'ACCOUNT_RESTRICTED' ? null : new Date(at + 30 * 60_000).toISOString() };
+    if (!this.memoryRestrictions.some(r => r.requestId === requestId)) this.memoryRestrictions.push(restriction);
+    await this.serialize(async () => { await this.read(); });
   }
   private serialize<T>(work: () => Promise<T>): Promise<T> {
     const result = this.pending.then(work); this.pending = result.catch(() => undefined); return result;
@@ -76,8 +107,28 @@ export class NowcoderPublishingControl {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || this.seenFile) {
         throw new HttpError(409, 'PUBLISH_CONTROL_CORRUPT', '发布保护记录损坏或丢失，请保留文件后核对；已停止发布');
       }
-      state = { schemaVersion: 1, policy: { ...DEFAULT_NOWCODER_PUBLISHING_POLICY }, verification: null, clearedRequestIds: [], knownRequestIds: [] }; fresh = true;
+      state = { schemaVersion: 1, policy: { ...DEFAULT_NOWCODER_PUBLISHING_POLICY }, verification: null, accessRestrictions: [], clearedRequestIds: [], knownRequestIds: [] }; fresh = true;
     }
+    // Retain persisted restrictions and the synchronous latch even on failed writes.
+    // Journal reconstruction covers a failure between observation and pause persistence.
+    const record = (entry: AccessRestriction) => {
+      if (!state.accessRestrictions.some(r => r.requestId === entry.requestId)) {
+        state.accessRestrictions.push(entry); fresh = true;
+      }
+    };
+    for (const restriction of this.memoryRestrictions) record(restriction);
+    for (const event of events) {
+      const code = event.publication.attentionCode;
+      if (code !== 'ACCOUNT_RESTRICTED' && code !== 'ACCESS_RESTRICTED') continue;
+      const at = event.publication.updatedAt;
+      if (code === 'ACCESS_RESTRICTED' && Date.parse(at) + 30 * 60_000 <= this.now()) continue;
+      record({ channel: event.channel, ...(event.accountId ? { accountId: event.accountId } : {}),
+        detectedAt: at, requestId: event.publication.requestId,
+        until: code === 'ACCOUNT_RESTRICTED' ? null : new Date(Date.parse(at) + 30 * 60_000).toISOString() });
+    }
+    const activeRestrictions = state.accessRestrictions.filter(r => r.until === null || Date.parse(r.until) > this.now());
+    if (activeRestrictions.length !== state.accessRestrictions.length) { state.accessRestrictions = activeRestrictions; fresh = true; }
+    this.memoryRestrictions = activeRestrictions;
     const observed = new Set(events.map(event => event.publication.requestId));
     if (state.knownRequestIds.some(id => !observed.has(id))) throw new HttpError(409, 'PUBLISH_HISTORY_UNAVAILABLE', '已记录的发布历史缺失，请保留本机记录后核对；已停止发布');
     if (observed.size !== state.knownRequestIds.length) { state.knownRequestIds = [...observed]; fresh = true; }
@@ -161,6 +212,7 @@ export class NowcoderPublishingControl {
     });
   }
   async assertArticleCapacity(hasDomain = false, accountId = this.options.articleAccountId): Promise<void> {
+    await this.assertAccountAccess('article', accountId);
     const status = await this.articleStatus(accountId);
     if (status.verification) throw new HttpError(409, 'PUBLISH_VERIFICATION_PAUSED', '发文账号的牛客验证尚待处理，发文已暂停；请完成原页验证后核验恢复');
     if (status.nextAllowedAt) throw new HttpError(429, 'PUBLISH_INTERVAL_REQUIRED', `两个渠道共用发布间隔，请在 ${status.nextAllowedAt} 后重试；未发送`);
@@ -170,6 +222,7 @@ export class NowcoderPublishingControl {
     if (!Number.isSafeInteger(count) || count < 1) throw new Error('发布数量无效');
     await this.serialize(async () => {
       const { state, events } = await this.read(), status = this.summarize(state, events);
+      this.assertAccess('comment');
       if (verificationBlocks(status.verification, 'comment')) throw new HttpError(409, 'PUBLISH_VERIFICATION_PAUSED', '评论账号的牛客验证尚待处理，评论已暂停；完成原页验证后显式核验恢复');
       if (count > status.policy.maxPerHour || count > status.policy.maxPer24Hours) throw new HttpError(429, 'PUBLISH_BUDGET_EXHAUSTED', '整批数量超过本机累计上限，请缩小清单并重新审阅；未发送');
       if (status.usage.lastHour + count > status.policy.maxPerHour || status.usage.last24Hours + count > status.policy.maxPer24Hours) {

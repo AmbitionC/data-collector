@@ -13,7 +13,8 @@ export class NowcoderArticlesActivity {
   constructor(private readonly store: NowcoderArticlesStore, private readonly transport: Transport, private readonly control: NowcoderPublishingControl) {}
   get busy(): boolean { return this.active > 0; }
   isPublishing(id: string): boolean { return this.publishing.has(id); }
-  private async assertSiteAccess(): Promise<void> {
+  private async assertSiteAccess(accountId?: string): Promise<void> {
+    await this.control.assertAccountAccess('article', accountId);
     if (verificationBlocks((await this.control.status()).verification, 'article')) throw new HttpError(409, 'PUBLISH_VERIFICATION_PAUSED', '牛客验证尚待处理，发文已暂停；请完成原页验证后显式核验恢复');
   }
   private reference(result: ArticleResult): string {
@@ -24,13 +25,14 @@ export class NowcoderArticlesActivity {
     return NOWCODER_ARTICLE_EDITOR_URL;
   }
   private async observe(result: ArticleResult, requestId: string, browser: BrowserFamily, accountId: string, articleId?: string, key?: string): Promise<boolean> {
+    if (result.kind === 'attention') await this.control.observeAccessRestriction('article', requestId, result.code, accountId);
     const observed = (result.kind === 'attention' && result.code === 'VERIFICATION_REQUIRED') || Boolean(result.diagnostics?.verificationObservedAt);
     if (observed) await this.control.pause({ sourceUrl: this.reference(result), requestId, channel: 'article', browser, accountId,
       ...(articleId ? { articleId } : {}), ...(key ? { key } : {}) });
     return observed;
   }
   private async probe(browser: BrowserFamily, accountId: string, articleId?: string): Promise<ArticleResult> {
-    await this.assertSiteAccess(); this.transport.assertAvailable(browser);
+    await this.assertSiteAccess(accountId); this.transport.assertAvailable(browser);
     const requestId = randomUUID(), result = await this.transport.execute({ kind: 'account', expectedAccountId: accountId }, requestId, browser);
     if (await this.observe(result, requestId, browser, accountId, articleId)) return { kind: 'attention', code: 'VERIFICATION_REQUIRED', message: '牛客要求验证，已暂停两个发布渠道，请在保留页面完成验证', submission: 'not_attempted', ...(result.diagnostics ? { diagnostics: result.diagnostics } : {}), ...(result.kind === 'attention' && result.tabUrl ? { tabUrl: result.tabUrl } : {}) };
     if (result.kind === 'account' && result.identity.userId !== accountId) throw new HttpError(409, 'ARTICLE_ACCOUNT_MISMATCH', '当前实际账号与文章绑定账号不符，未发送');
@@ -65,7 +67,7 @@ export class NowcoderArticlesActivity {
       if (!entry.publicationAttempts.some(a => a.key === input.key)) {
         if (entry.revision !== input.revision || entry.contentHash !== input.contentHash) throw new HttpError(409, 'ARTICLE_STALE', '文章内容或版本已变化，请重读');
         if (!entry.preview) throw new HttpError(409, 'ARTICLE_PREVIEW_REQUIRED', '请先预览文章并核对账号');
-        await this.control.assertArticleCapacity();
+        await this.control.assertArticleCapacity(false, entry.accountId);
         const actual = await this.probe(entry.browser, entry.accountId, id);
         if (actual.kind === 'attention') return { id, revision: entry.revision, attention: actual };
       }
@@ -75,7 +77,9 @@ export class NowcoderArticlesActivity {
       try {
         // A context result on either channel can establish this latch while the
         // journal is being written. No await between final fence and dispatch.
-        result = this.control.verificationPendingFor('article')
+        result = this.control.accessPendingFor('article', entry.accountId)
+          ? { kind: 'attention', code: 'PUBLISH_ACCOUNT_ACCESS_PAUSED', message: '账号访问受限，未点击发送；须核实解除', submission: 'not_attempted' }
+          : this.control.verificationPendingFor('article')
           ? { kind: 'attention', code: 'PUBLISH_VERIFICATION_PAUSED', message: '发送前出现待处理验证，本条未点击发送', submission: 'not_attempted' }
           : await this.transport.execute({ kind: 'article-publish', title: started.entry.title, body: started.entry.body,
             expectedAccountId: started.entry.accountId, provenance: started.entry.provenance }, started.publication.requestId, started.entry.browser);
@@ -99,7 +103,7 @@ export class NowcoderArticlesActivity {
       const entry = await this.required(id), attempt = entry.publicationAttempts.find(a => a.key === key);
       if (!attempt) throw new HttpError(404, 'ARTICLE_ATTEMPT_REQUIRED', '未找到原始文章发送记录');
       if (attempt.state === 'published' || attempt.state === 'rejected') return { id, publication: attempt, ...(entry.receipt ? { receipt: entry.receipt } : {}) };
-      await this.assertSiteAccess(); this.transport.assertAvailable(entry.browser);
+      await this.assertSiteAccess(entry.accountId); this.transport.assertAvailable(entry.browser);
       const requestId = randomUUID(), result = await this.transport.execute(this.verificationAction(entry, key), requestId, entry.browser);
       if (await this.observe(result, requestId, entry.browser, entry.accountId, id, key) || result.kind === 'attention') return { id, publication: attempt, attention: result };
       return { id, publication: await this.store.reconcile(id, key, result), ...((await this.required(id)).receipt ? { receipt: (await this.required(id)).receipt } : {}) };

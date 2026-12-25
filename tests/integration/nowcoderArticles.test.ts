@@ -9,7 +9,7 @@ import { startBridge, type BridgeHandle } from '../../packages/bridge/src/server
 import { createTemporaryDirectoryTracker } from '../helpers/temp.js';
 const dirs = createTemporaryDirectoryTracker(), bridges: BridgeHandle[] = [], sockets: WebSocket[] = [];
 const token = 'article-integration-test-token-0000000000000';
-const draft = { schemaVersion: 1, title: '字节 Agent 全栈一面｜备考整理', body: '整理自不同公开记录，非本人面试经历\nAgent项目与SSE\n我维护的 Agent Journey 里有练习', browser: 'chrome', accountId: '544222414', provenance: 'compiled', sourceUrls: ['https://example.com/questions'] };
+const draft = { schemaVersion: 1, title: '字节 Agent 全栈一面｜备考整理', body: '整理自不同公开记录，非本人面试经历\nAgent项目与SSE\n根据数据按阶段记录问题', browser: 'chrome', accountId: '544222414', provenance: 'compiled', sourceUrls: ['https://example.com/questions'] };
 const identity = (id = draft.accountId) => ({ userId: id, nickname: '测试创作者', profileUrl: `https://www.nowcoder.com/users/${id}`, observedAt: new Date().toISOString() });
 afterEach(async () => { sockets.splice(0).forEach(s => s.terminate()); await Promise.all(bridges.splice(0).map(b => b.close())); await dirs.cleanup(); });
 async function setup(mode: 'normal' | 'challenge' | 'wrong-account' = 'normal', fetcher?: typeof fetch) {
@@ -83,18 +83,34 @@ it('imports, previews and publishes once with correct-account receipt, retaining
   const preview = await c.request('POST', `${base}/${id}/preview`, {}); expect(preview.status).toBe(200);
   const input = { revision: preview.body.entry.revision, contentHash: preview.body.entry.contentHash, browser: 'chrome', accountId: draft.accountId, key: 'authorized-article-api-key', send: true };
   expect((await c.request('POST', `${base}/${id}/publish`, { ...input, send: false })).status).toBe(400);
-  const denied = await c.request('POST', base + '/' + id + '/publish', input);
+  const brandDraft = (await c.request('POST', base, { ...draft, body: draft.body + '\n我维护的 Agent Journey 有练习' })).body.entry;
+  const brandPreview = (await c.request('POST', base + '/' + brandDraft.id + '/preview', {})).body.entry;
+  const brandInput = { ...input, revision: brandPreview.revision, contentHash: brandPreview.contentHash, key: 'brand-hold-test-key' };
+  const denied = await c.request('POST', base + '/' + brandDraft.id + '/publish', brandInput);
   expect(denied).toMatchObject({ status: 429, body: { error: { code: 'PUBLISH_DOMAIN_SHARE' } } });
   expect(c.secondaryActions).not.toContain('article-publish');
   await seedPlainHistory(c);
   expect((await c.request('GET', base + '/limits')).body.domainBudget).toMatchObject({ counted: 16, withDomain: 0, allowNext: true });
+  expect(await c.request('POST', base + '/' + brandDraft.id + '/publish', brandInput)).toMatchObject({ status: 409, body: { error: { code: 'PUBLISH_BRAND_REVIEW_REQUIRED' } } });
+  for (const [copy, code] of [
+    ['我维护的 Agent Journey 有练习，Agent Journey 也有题', 'PUBLISH_BRAND_REPEATED'],
+    ['我维护的 Agent Journey.com 有练习', 'PUBLISH_BRAND_FORMAT'],
+    ['我没有维护 Agent Journey', 'PUBLISH_BRAND_DISCLOSURE'],
+    ['我维护的 Agent Journey 可以了解一下', 'PUBLISH_BRAND_SOLICITATION'],
+  ]) {
+    const e = (await c.request('POST', base, { ...draft, body: draft.body + '\n' + copy })).body.entry;
+    const p = (await c.request('POST', base + '/' + e.id + '/preview', {})).body.entry;
+    expect(await c.request('POST', base + '/' + e.id + '/publish', { ...brandInput, revision: p.revision, contentHash: p.contentHash })).toMatchObject({ status: 409, body: { error: { code } } });
+  }
+
+  expect(c.secondaryActions).not.toContain('article-publish');
   const result = await c.request('POST', `${base}/${id}/publish`, input);
   expect(result).toMatchObject({ status: 200, body: { publication: { state: 'published', postUrl: 'https://www.nowcoder.com/discuss/995001', evidence: 'observed' } } });
   const sent = [...c.secondaryActions];
   expect((await c.request('POST', `${base}/${id}/publish`, input)).body.publication.state).toBe('published');
   expect((await c.request('POST', `${base}/${id}/verify`, { key: input.key })).body.publication.state).toBe('published');
   expect(c.secondaryActions).toEqual(sent); expect(c.primaryActions).toEqual([]);
-  expect((await c.request('GET', `${base}/limits`)).body).toMatchObject({ policy: { maxPer24Hours: null }, usage: { last24Hours: 1 }, domainBudget: { counted: 17, withDomain: 1, allowNext: false } });
+  expect((await c.request('GET', `${base}/limits`)).body).toMatchObject({ policy: { maxPer24Hours: null }, usage: { last24Hours: 1 }, domainBudget: { counted: 17, withDomain: 0, allowNext: true } });
   expect((await c.request('GET', '/v1/nowcoder/operations/publishing')).body.usage.last24Hours).toBe(0);
 });
 it('wrong live account refuses preview without recording a send', async () => {
@@ -126,4 +142,26 @@ it('allows Chrome account preview while an independent Edge comment workflow is 
     await vi.waitFor(() => expect(requested).toBe(true));
     expect((await c.request('POST', `${base}/${id}/preview`, {})).status).toBe(200);
   } finally { release?.(); }
+});
+it('historical uncertain brand variants reserve one shared unit; original key is readonly and new cross-channel mentions remain blocked', async () => {
+  const c = await setup(), base = '/v1/nowcoder/articles';
+  await mkdir(join(c.configDir, 'nowcoder-autopilot'), { recursive: true });
+  await writeFile(join(c.configDir, 'nowcoder-autopilot', 'comments.route.json'), JSON.stringify({ accountId: draft.accountId, browser: 'chrome', since: '2026-01-01T00:00:00.000Z' }));
+  await seedPlainHistory(c);
+  const created = (await c.request('POST', base, { ...draft, body: draft.body + '\n旧版 agent-journey.cn、Agent·Journey' })).body.entry;
+  const at = new Date(Date.now() - 10 * 60_000).toISOString(), key = 'historic-uncertain-key';
+  await writeFile(join(c.configDir, 'nowcoder-articles', created.id + '.json'), JSON.stringify({
+    ...created, status: 'draft', createdAt: at, updatedAt: at,
+    publicationAttempts: [{ key, requestId: randomUUID(), draftHash: created.contentHash, requestedRevision: created.revision, state: 'uncertain', createdAt: at, updatedAt: at }],
+  }));
+  for (const route of [base + '/limits', '/v1/nowcoder/operations/publishing']) {
+    expect((await c.request('GET', route)).body.domainBudget).toMatchObject({ counted: 17, withDomain: 1, unconfirmedWithDomain: 1, allowNext: false });
+  }
+  const input = { revision: created.revision, contentHash: created.contentHash, browser: draft.browser, accountId: draft.accountId, key, send: true };
+  expect((await c.request('POST', base + '/' + created.id + '/publish', input)).body.publication.state).toBe('uncertain');
+  expect(c.secondaryActions).not.toContain('article-publish');
+  const newer = (await c.request('POST', base, { ...draft, body: draft.body + '\n我维护的 Agent Journey 有练习' })).body.entry;
+  const preview = (await c.request('POST', base + '/' + newer.id + '/preview', {})).body.entry;
+  expect(await c.request('POST', base + '/' + newer.id + '/publish', { ...input, revision: preview.revision, contentHash: preview.contentHash, key: 'new-brand-attempt-key' })).toMatchObject({ status: 429, body: { error: { code: 'PUBLISH_DOMAIN_SHARE' } } });
+  expect(c.secondaryActions).not.toContain('article-publish');
 });

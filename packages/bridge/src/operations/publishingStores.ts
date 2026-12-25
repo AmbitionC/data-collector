@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { ARTICLE_POLICY } from '../articles/autopilot.js';
-import { hasBrandMention, canonicalBrandOnly, hasBrandDisclosure, hasBrandSolicitation } from './brandMention.js';
+import { hasBrandMention, brandMentionCount, canonicalBrandOnly, hasBrandDisclosure, hasBrandSolicitation } from './brandMention.js';
 import { HttpError } from '../server/http.js';
 import { NOWCODER_ARTICLE_EDITOR_URL } from '@data-collector/shared';
 import { readCommentRoute } from './commentRoute.js';
@@ -12,9 +12,13 @@ import { NowcoderArticlesStore } from '../articles/store.js';
 
 const hasDomain = hasBrandMention;
 const assertBrandCopy = (copy: string) => {
+  if (brandMentionCount(copy) > 1) throw new HttpError(409, 'PUBLISH_BRAND_REPEATED', '新发布正文不得重复提及品牌');
   if (!canonicalBrandOnly(copy)) throw new HttpError(409, 'PUBLISH_BRAND_FORMAT', '新发布正文只允许完整品牌名 Agent Journey；不得用域名或变体规避审核');
   if (hasBrandMention(copy) && !hasBrandDisclosure(copy)) throw new HttpError(409, 'PUBLISH_BRAND_DISCLOSURE', '品牌提及须如实明确维护关系');
   if (hasBrandMention(copy) && hasBrandSolicitation(copy)) throw new HttpError(409, 'PUBLISH_BRAND_SOLICITATION', '品牌提及不得附搜索、访问或其他导流暗示');
+  // Local approval/capacity and keywords are not evidence of site permission.
+  // This release supports ordinary content only until a separately reviewed policy gate exists.
+  if (hasBrandMention(copy)) throw new HttpError(409, 'PUBLISH_BRAND_REVIEW_REQUIRED', '尚无明确适用规则及人工复核授权，暂停新品牌发布');
 };
 const articleHasDomain = (copy: { title: string; body: string }) => hasDomain(copy.title) || hasDomain(copy.body);
 
