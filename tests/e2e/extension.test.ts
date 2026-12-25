@@ -406,7 +406,7 @@ describe('built Chrome extension', () => {
   it('publishes a compiled article through the articles role once and observes its full receipt', async () => {
     await startStack();
     const profileUrl = 'https://www.nowcoder.com/users/544222414', editorUrl = 'https://www.nowcoder.com/creation/write/article', postUrl = 'https://www.nowcoder.com/discuss/995551';
-    const title = '字节 Agent 全栈一面｜备考题单（整理版）', body = '按不同记录整理的备考题单，非本人面试实录\n\n1. SSE断线后怎么恢复？\n\n更多整理在 agent-journey.cn';
+    const title = '字节 Agent 全栈一面｜备考题单（整理版）', body = '按不同记录整理的备考题单，非本人面试实录\n\n1. SSE断线后怎么恢复？\n\n先确认事件 ID，重连后从最后收到的事件继续，并防止重复处理。';
     const profileHtml = '<html><head><title>牛客网 - 找工作神器</title></head><body><a href="/profile/544222414/account">账号设置</a><div class="profile-card"><div class="tw-text-3xl"><span>测试创作者</span></div></div><div>发布(0)</div><div>暂无内容</div></body></html>';
     const source = await browser!.newPage(); await serveArticleFixture(source, profileHtml, profileUrl); await source.goto(profileUrl);
     const profiles: Page[] = [];
