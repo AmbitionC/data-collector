@@ -144,7 +144,9 @@ it('uses only outgoing copy from both stores and refuses a stale linked draft be
     const a = await articles.savePreview(draft.id, { userId: accountId, nickname: '测试', profileUrl: 'https://www.nowcoder.com/users/' + accountId, observedAt: new Date().toISOString() });
     return () => articles.beginPublication(a.id, { revision: a.revision, contentHash: a.contentHash, browser, accountId, key: 'cross-store-article-key', send: true }, '12345678-1234-4234-8234-123456789013');
   };
-  await expect((await prepare('题单 agent-journey.cn'))()).rejects.toMatchObject({ code: 'PUBLISH_DOMAIN_SHARE' });
+  for (const title of ['题单 agent-journey.cn', '题单 Agent Journey', '题单 ＡＧＥＮＴ　ＪＯＵＲＮＥＹ']) {
+    await expect((await prepare(title))()).rejects.toMatchObject({ code: 'PUBLISH_DOMAIN_SHARE' });
+  }
   expect((await articles.list()).flatMap(e => e.publicationAttempts)).toHaveLength(0);
   const { entry, publication, dispatch } = await (await prepare('字节 Agent 备考整理'))();
   expect(dispatch).toBe(true);
@@ -153,4 +155,47 @@ it('uses only outgoing copy from both stores and refuses a stale linked draft be
     title: entry.title, body: entry.body, url: 'https://www.nowcoder.com/discuss/123456', accountId, observedAt: new Date().toISOString(),
   } });
   expect((await publishingControl.status()).domainBudget).toMatchObject({ counted: 1, withDomain: 0, allowNext: false });
+});
+it('fences simultaneous comment and article promotion even with shared capacity, preserving both original histories', async () => {
+  const { createNowcoderPublishingStores } = await import('../../packages/bridge/src/operations/publishingStores.js');
+  const { randomUUID } = await import('node:crypto');
+  const c = await fixture(), seeded = await c.seed(123456);
+  await rename(join(c.root, 'ops'), join(c.root, 'nowcoder-operations'));
+  await mkdir(join(c.root, 'nowcoder-autopilot'));
+  const accountId = '123456', browser = 'chrome' as const;
+  await writeFile(join(c.root, 'nowcoder-autopilot', 'comments.route.json'), JSON.stringify({ accountId, browser, since: '2026-01-01T00:00:00.000Z' }));
+  const { operations, articles, publishingControl } = createNowcoderPublishingStores({ configDir: c.root, libraryRoot: c.root });
+  for (let i = 0; i < 16; i++) {
+    const a = await articles.import({ schemaVersion: 1, title: '往期题单 ' + i, body: '备考题单，非亲历', browser, accountId, provenance: 'compiled', sourceUrls: [] });
+    const at = new Date(Date.now() - (30 + i * 6) * 3_600_000).toISOString(), url = 'https://www.nowcoder.com/discuss/' + (800000 + i);
+    await writeFile(join(c.root, 'nowcoder-articles', a.id + '.json'), JSON.stringify({
+      ...a, createdAt: at, updatedAt: at, status: 'published', receipt: { url, title: a.title, body: a.body, accountId, observedAt: at },
+      publicationAttempts: [{ key: 'plain-history-' + i, requestId: randomUUID(), draftHash: a.contentHash, requestedRevision: a.revision, state: 'published', evidence: 'observed', postUrl: url, createdAt: at, updatedAt: at }],
+    }));
+  }
+  expect((await publishingControl.status()).domainBudget).toMatchObject({ counted: 16, withDomain: 0, allowNext: true });
+  const updateComment = async (copy: string) => {
+    const current = (await operations.get(seeded.id))!;
+    const entry = await operations.update(seeded.id, { revision: current.revision, contextHash: current.contextHash, conversationHash: current.conversation!.hash,
+      drafts: { ...current.drafts!, primary: copy } });
+    return () => operations.beginPublication(seeded.id, { ...seeded.input, revision: entry.revision }, randomUUID());
+  };
+  const repeated = await updateComment('我维护的 Agent Journey 中有示例，Agent Journey 也有题');
+  await expect(repeated()).rejects.toMatchObject({ code: 'PUBLISH_BRAND_REPEATED' });
+  for (const copy of ['我维护的 Agent\u034f Journey 有项目练习', '我维护的 Agent\ufe0f Journey 有项目练习']) {
+    await expect((await updateComment(copy))()).rejects.toMatchObject({ code: 'PUBLISH_BRAND_FORMAT' });
+    let disguised = await articles.import({ schemaVersion: 1, title: '备考题单', body: copy, browser, accountId, provenance: 'compiled', sourceUrls: [] });
+    disguised = await articles.savePreview(disguised.id, { userId: accountId, nickname: '测试', profileUrl: 'https://www.nowcoder.com/users/' + accountId, observedAt: new Date().toISOString() });
+    await expect(articles.beginPublication(disguised.id, { revision: disguised.revision, contentHash: disguised.contentHash, browser, accountId, key: 'disguised-brand-key', send: true }, randomUUID())).rejects.toMatchObject({ code: 'PUBLISH_BRAND_FORMAT' });
+    expect((await articles.get(disguised.id))?.publicationAttempts ?? []).toHaveLength(0);
+  }
+  const brandComment = await updateComment('我维护的 Agent Journey 有项目练习');
+  let a = await articles.import({ schemaVersion: 1, title: '备考题单', body: '我维护的 Agent Journey 有题目', browser, accountId, provenance: 'compiled', sourceUrls: [] });
+  a = await articles.savePreview(a.id, { userId: accountId, nickname: '测试', profileUrl: 'https://www.nowcoder.com/users/' + accountId, observedAt: new Date().toISOString() });
+  const publishArticle = () => articles.beginPublication(a.id, { revision: a.revision, contentHash: a.contentHash, browser, accountId, key: 'new-article-brand-key', send: true }, randomUUID());
+  const concurrent = await Promise.allSettled([brandComment(), publishArticle()]);
+  expect(concurrent).toMatchObject([{ status: 'rejected', reason: { code: 'PUBLISH_BRAND_REVIEW_REQUIRED' } }, { status: 'rejected', reason: { code: 'PUBLISH_BRAND_REVIEW_REQUIRED' } }]);
+  expect((await operations.get(seeded.id))?.publicationAttempts ?? []).toHaveLength(0);
+  expect((await articles.get(a.id))?.publicationAttempts ?? []).toHaveLength(0);
+  expect((await publishingControl.status()).domainBudget).toMatchObject({ counted: 16, withDomain: 0, allowNext: true });
 });

@@ -79,7 +79,7 @@ export class NowcoderArticlesRunner {
       return articlePageResultSchema.parse(await this.tabs.execute(id, request));
     };
     const identityMatches = (identity: NowcoderAccountIdentity) => identity.userId === action.expectedAccountId && identity.profileUrl === profileUrl;
-    const isBarrier = (result: ArticlePageResult) => result.kind === 'attention' && (['VERIFICATION_REQUIRED', 'LOGIN_REQUIRED', 'ACCESS_RESTRICTED'].includes(result.code) || Boolean(result.diagnostics?.verificationObservedAt));
+    const isBarrier = (result: ArticlePageResult) => result.kind === 'attention' && (['VERIFICATION_REQUIRED', 'LOGIN_REQUIRED', 'ACCESS_RESTRICTED', 'ACCOUNT_RESTRICTED'].includes(result.code) || Boolean(result.diagnostics?.verificationObservedAt));
     const verifyAction = (postUrl?: string): ArticleAction => {
       if (action.kind === 'account') throw new Error('No article content for account probe');
       return { kind: 'article-verify', title: action.title, body: action.body, expectedAccountId: action.expectedAccountId, ...(postUrl ? { postUrl } : {}) };

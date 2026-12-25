@@ -238,3 +238,7 @@ describe('Nowcoder article DOM adapter', () => {
     expect(await pending).toMatchObject({ kind: 'account', identity: { userId: '544222414' } });
   });
 });
+it('stops on explicit visible current-account restriction before editor submission', async () => {
+  document.body.insertAdjacentHTML('beforeend', '<div role="alert">您的账号已被禁言</div>');
+  expect(await runNowcoderArticlePage({ kind: 'account', expectedAccountId: '544222414' })).toMatchObject({ kind: 'attention', code: 'ACCOUNT_RESTRICTED', submission: 'not_attempted' });
+});
