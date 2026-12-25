@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,7 +12,7 @@ let home: string, root: string, sessions: string;
 
 const folder = (at = new Date()) => join(sessions, String(at.getFullYear()), String(at.getMonth() + 1).padStart(2, '0'), String(at.getDate()).padStart(2, '0'));
 const meta = (id: string, parent?: string) => `${JSON.stringify({ type: 'session_meta', payload: { id, source: parent ? { subagent: { thread_spawn: { parent_thread_id: parent } } } : 'exec' } })}\n`;
-const used = (input: number, output = 0) => `${JSON.stringify({ type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: { input_tokens: input, cached_input_tokens: 1, output_tokens: output } } } })}\n`;
+const used = (input: number, output = 0, cached = 1) => `${JSON.stringify({ type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: { input_tokens: input, cached_input_tokens: cached, output_tokens: output } } } })}\n`;
 const script = (name: string, body: string) => { const path = join(home, name); writeFileSync(path, body); chmodSync(path, 0o755); return path; };
 const cli = (requiresUser: boolean) => script('cli.cjs', `console.log(JSON.stringify({ requiresUser: ${requiresUser}, code: 'VERIFICATION', message: '需要验证' }));`);
 const codex = (body: string) => script('codex', `#!${process.execPath}
@@ -136,6 +137,57 @@ describe('nowcoder collection runner', () => {
     expect(prompts[1].length).toBeLessThan(3000);
   });
 
+  it.each([[false, false], [true, false], [true, true]])('resumes a saved draft or blocks on SHA mismatch (tampered=%s, hint disabled=%s)', async (tampered, hintDisabled) => {
+    const stateFile = join(home, 'state.json');
+    const e = join(home, 'evidence');
+    mkdirSync(e);
+    const ref = (name: string, content: string) => {
+      const path = join(e, name);
+      writeFileSync(path, content);
+      return { path, sha256: createHash('sha256').update(content).digest('hex') };
+    };
+    const sourceReview = ref('source-review.json', JSON.stringify({ eligible: true, decision: 'eligible' }));
+    const rejection = ref('rejected-review.json', JSON.stringify({ eligible: false, decision: 'rejected' }));
+    const draft = ref('draft.md', 'original question draft');
+    const processingManifest = ref('manifest.json', JSON.stringify({ status: 'draft_weights_pending' }));
+    const safeCheckpoint = ref('checkpoint.json', JSON.stringify({
+      status: 'round_closed_wrap_up_unpublished', noReplay: true, publicationSubmitted: false,
+    }));
+    writeFileSync(stateFile, JSON.stringify({
+      activeCollectionPublication: {
+        status: 'draft_prepared_unpublished', stage: 'draft_weights_pending',
+        requiresUser: false, publishedOrCounted: false, roundClosed: true,
+        resumeNextRound: true, originalRuns: [{ runId: 'run-1', sourceReview }],
+        rejectedRuns: [{ runId: 'run-2', eligible: false, sourceReview: rejection }],
+        draft, processingManifest, safeCheckpoint,
+      },
+      collectorIdentityProjection: { refreshRequired: false },
+    }));
+    if (tampered) writeFileSync(draft.path, 'unreviewed change');
+    const capture = join(home, 'prompt.txt');
+    codex(`fs.writeFileSync(${JSON.stringify(capture)}, fs.readFileSync(0,'utf8')); process.exitCode=0;`);
+    const { code, entry } = await run({ NOWCODER_COLLECTION_STATE_FILE: stateFile, NOWCODER_COLLECTION_RETRY_MS: '0,0',
+      ...(hintDisabled ? { NOWCODER_COLLECTION_CHECKPOINT_HINT: 'off' } : {}) });
+    if (tampered) {
+      expect(code).toBe(1);
+      expect(entry).toMatchObject({ outcome: 'failed', tokens: 0, attempt: 0, retryable: false });
+      expect(entry.detail).toContain('draft:mismatch');
+      expect(existsSync(capture)).toBe(false);
+      expect(existsSync(join(home, 'args.json'))).toBe(false);
+      expect(existsSync(join(root, 'collection.lock'))).toBe(false);
+      return;
+    }
+    expect(code).toBe(0);
+    const prompt = readFileSync(capture, 'utf8');
+    expect(prompt).toContain('"mode":"resume_draft_weights_pending"');
+    expect(prompt).toContain('不得新建 preview、native run');
+    expect(prompt).toContain('来源审查终态即关闭对应 worker');
+    expect(prompt).toContain('默认每次工具输出不超过4000字');
+    expect(prompt).toContain('独立最终内容和技术审查');
+    expect(prompt).not.toContain('original question draft');
+    expect(prompt).toContain(draft.sha256);
+  });
+
   it('does not spawn a worker if the required collection prompt disappears', async () => {
     rmSync(join(root, 'collection.prompt.md'));
     codex('process.exit(0);');
@@ -148,12 +200,12 @@ describe('nowcoder collection runner', () => {
 
   it('stops a run that passes the token limit while it is still working', async () => {
     codex(`say({ type: 'thread.started', thread_id: 'root' });
-fs.writeFileSync(${JSON.stringify(join(folder(), 'a.jsonl'))}, ${JSON.stringify(meta('root') + used(5000))});
+fs.writeFileSync(${JSON.stringify(join(folder(), 'a.jsonl'))}, ${JSON.stringify(meta('root') + used(5000, 0, 4990))});
 setInterval(() => {}, 1000);`);
     const { code, entry } = await run({ NOWCODER_COLLECTION_MAX_TOKENS: '1000' });
     expect(code).toBe(1);
     expect(entry).toMatchObject({ outcome: 'token_limit', tokens: 5000 });
-    expect(JSON.parse(readFileSync(join(root, 'collection.usage.json'), 'utf8'))).toMatchObject({ wrapUp: true, hardLimit: 1000 });
+    expect(JSON.parse(readFileSync(join(root, 'collection.usage.json'), 'utf8'))).toMatchObject({ wrapUp: true, hardLimit: 1000, tokens: 5000, cachedTokens: 4990, noncachedTokens: 10, outputTokens: 0, sessions: 1 });
     expect(JSON.parse(readFileSync(join(home, 'args.json'), 'utf8'))).not.toContain('--ephemeral');
   });
 

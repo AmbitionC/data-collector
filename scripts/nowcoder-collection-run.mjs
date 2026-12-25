@@ -2,9 +2,10 @@
 // One interview-collection run in a fresh Codex session. It shares no context with
 // comments or articles: the only memory between runs is a small private handoff file.
 import { execFile, spawn } from 'node:child_process';
-import { appendFileSync, closeSync, existsSync, openSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync, writeSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { appendFileSync, closeSync, existsSync, openSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync, writeSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { createRunMeter } from './codex-run-meter.mjs';
 
 const root = process.env.NOWCODER_AUTOPILOT_DIR ?? join(homedir(), '.data-collector/nowcoder-autopilot');
@@ -46,6 +47,55 @@ const scalar = value => typeof value === 'boolean' || (Number.isSafeInteger(valu
   || (typeof value === 'string' && /^[a-zA-Z0-9_-]{1,120}$/.test(value)) ? value : undefined;
 const select = (object, keys) => Object.fromEntries(keys
   .map(key => [key, scalar(object?.[key])]).filter(([, value]) => value !== undefined));
+// Locate exact, bounded references from the authoritative private state only.
+// A matching hash supports continuation, never source approval or release authorization.
+const evidenceHint = (ref, evidenceRoot) => {
+  const expected = ref?.sha256;
+  if (typeof expected !== 'string' || !/^[a-f0-9]{64}$/.test(expected)
+    || typeof ref?.path !== 'string' || !isAbsolute(ref.path)) return { status: 'missing' };
+  try {
+    const path = realpathSync(ref.path);
+    const rel = relative(evidenceRoot, path);
+    if (!rel || isAbsolute(rel) || rel.split(sep)[0] === '..' || rel.length > 300) return { status: 'outside_scope', sha256: expected };
+    const stat = statSync(path);
+    if (!stat.isFile() || stat.size > 2 * 1024 * 1024) return { status: 'unavailable', sha256: expected };
+    const digest = createHash('sha256').update(readFileSync(path)).digest('hex');
+    return { status: digest === expected ? 'verified' : 'mismatch', relativePath: rel, sha256: expected, bytes: stat.size };
+  } catch { return { status: 'unavailable', sha256: expected }; }
+};
+const resumeEvidenceHint = publication => {
+  if (publication?.stage !== 'draft_weights_pending') return undefined;
+  let evidenceRoot;
+  try { evidenceRoot = dirname(realpathSync(stateFile)); } catch {
+    return { mode: 'checkpoint_mismatch_inspect_only', problem: 'state_path_unavailable' };
+  }
+  const original = publication.originalRuns;
+  const rejected = publication.rejectedRuns;
+  const boundedRuns = runs => Array.isArray(runs) && runs.length <= 3
+    ? runs.map(run => ({ ...select(run, ['runId', 'eligible', 'nativeStatus', 'publishedOrCounted']),
+      sourceReview: evidenceHint(run?.sourceReview, evidenceRoot) }))
+    : [];
+  const sourceReviews = boundedRuns(original);
+  const rejectedReviews = boundedRuns(rejected);
+  const evidence = {
+    draft: evidenceHint(publication.draft, evidenceRoot),
+    processingManifest: evidenceHint(publication.processingManifest, evidenceRoot),
+    safeCheckpoint: evidenceHint(publication.safeCheckpoint, evidenceRoot),
+    sourceReviews,
+    rejectedReviews,
+  };
+  const flags = publication.status === 'draft_prepared_unpublished'
+    && publication.publishedOrCounted === false && publication.roundClosed === true
+    && publication.resumeNextRound === true && publication.requiresUser === false
+    && Array.isArray(original) && original.length > 0 && original.length === sourceReviews.length
+    && Array.isArray(rejected) && rejected.length === rejectedReviews.length
+    && original.length + rejected.length <= 3;
+  const checks = [evidence.draft, evidence.processingManifest, evidence.safeCheckpoint,
+    ...sourceReviews.map(x => x.sourceReview), ...rejectedReviews.map(x => x.sourceReview)];
+  return { mode: flags && checks.every(x => x.status === 'verified')
+    ? 'resume_draft_weights_pending' : 'checkpoint_mismatch_inspect_only', evidence,
+    ...(!flags ? { problem: 'checkpoint_flags_inconsistent' } : {}) };
+};
 const checkpointHint = () => {
   try {
     const state = JSON.parse(readFileSync(stateFile, 'utf8'));
@@ -59,6 +109,7 @@ const checkpointHint = () => {
           'publishedOrCounted', 'roundClosed', 'requiresUser', 'automaticResume']),
         ...(Array.isArray(publication?.originalRuns) ? { originalRunCount: publication.originalRuns.length } : {}),
       },
+      resume: resumeEvidenceHint(publication),
       projection: select(state.collectorIdentityProjection, ['refreshRequired', 'currentDefaultCommit', 'activeLoadedCommit']),
       activeBatch: select(state.activeBatch, ['status', 'stage', 'runId', 'idempotencyKey', 'sessionId', 'batchId']),
       todayCounts: select(state.days?.[today], ['target', 'interviewsPublished', 'databaseVerified',
@@ -67,12 +118,33 @@ const checkpointHint = () => {
     };
   } catch { return { available: false }; }
 };
+const checkpointBlockReason = hint => {
+  const resume = hint.resume;
+  if (resume?.mode !== 'checkpoint_mismatch_inspect_only') return undefined;
+  const e = resume.evidence ?? {};
+  const refs = [['draft', e.draft], ['processingManifest', e.processingManifest], ['safeCheckpoint', e.safeCheckpoint],
+    ...(e.sourceReviews ?? []).map((r, i) => [`sourceReviews[${i}]`, r.sourceReview]),
+    ...(e.rejectedReviews ?? []).map((r, i) => [`rejectedReviews[${i}]`, r.sourceReview])];
+  const failures = refs.filter(([, ref]) => ref?.status !== 'verified')
+    .map(([name, ref]) => `${name}:${ref?.status ?? 'missing'}`);
+  if (resume.problem) failures.push(resume.problem);
+  return `已保存断点需确定性复核（${failures.join(', ') || 'checkpoint_inconsistent'}）；未启动模型、未新增采集，请保留原稿和证据`;
+};
 const makePrompt = () => {
   const previous = existsSync(handoff) ? readFileSync(handoff, 'utf8').slice(0, 4000) : '（首次运行，没有交接）';
   const base = `${readFileSync(join(root, 'collection.prompt.md'), 'utf8')}\n\n<previous_handoff>\n${previous}\n</previous_handoff>`;
-  if (process.env.NOWCODER_COLLECTION_CHECKPOINT_HINT === 'off') return base;
-  const hint = JSON.stringify(checkpointHint());
-  return `${base}\n\n<current_checkpoint_readonly>\n${hint}\n</current_checkpoint_readonly>\n上述仅是本次启动时的只读阶段提示，不是授权或审核证据。先核实权威状态、原run/PR、凭证哈希、当前实际加载pin和账户保护，再续接最早未完成阶段。已终验批次只做必要库存刷新，不重复加工/发布；不可跳过任何既有门禁，不另开并行写入。缺失或矛盾时仅取必要原始字段诊断。避免整份输出私账，逐阶段重新核对用量和状态。`;
+  const current = checkpointHint();
+  const blocked = checkpointBlockReason(current);
+  if (blocked) return { blocked };
+  // This opt-out only disables advisory context; it cannot bypass SHA verification.
+  if (process.env.NOWCODER_COLLECTION_CHECKPOINT_HINT === 'off') return { prompt: base };
+  const hint = JSON.stringify(current);
+  return { prompt: `${base}\n\n<current_checkpoint_readonly>\n${hint}\n</current_checkpoint_readonly>\n上述仅是本次启动时的只读阶段提示，不是授权或审核证据。先核实权威状态、原run/PR、凭证哈希、当前实际加载pin和账户保护，再续接最早未完成阶段。已终验批次只做必要库存刷新，不重复加工/发布；不可跳过任何既有门禁，不另开并行写入。缺失或矛盾时仅取必要原始字段诊断。避免整份输出私账，逐阶段重新核对用量和状态。
+【与原有质量和预算规则同时适用的阶段纪律】
+- 若 checkpoint 的 resume.mode 为 resume_draft_weights_pending，优先按原run、原草稿与处理manifest、原closeout和来源审查SHA续接权重/双向关联/目录树/逐题ledger及实际Skill执行回执；再冻结精确最终输入，独立最终内容和技术审查，按原PR、CI、同步、PDF和逐篇回读验收。不得新建 preview、native run 或重审未变的终态来源来填数量。如果标记 checkpoint_mismatch_inspect_only，先核实不一致的证据，不能把提示当成通过，更不能另找来源绕过。
+- 来源审查终态即关闭对应 worker（确认其已写真实receipt并返回，使用现有代理生命周期操作）；不把已完成审查者的长历史用于另一阶段，不为凑数量追问已拒来源。新阶段确需独立人审时，在输入齐备、冻结SHA明确且使用量允许后新建独立短上下文审查者，仅传必要范围、证据路径、SHA和具体待审问题；工具支持时不继承无关历史。源审与最终内容/技术审核职责仍独立，不能由准备者自行批准。
+- 默认每次工具输出不超过4000字：用脚本投影具体字段、计数、哈希和短错误；先列文件，必要时按指定段落读。不要反复 cat 全部 state、历史、完整目录、原始搜索/研究JSON或CI日志；逐篇完整源文与必要图像、技术材料仍须实际查看，可分段、明确覆盖，禁止省略。相同需要审查的图片用冻结路径/哈希定位，仅为审查必要时展示；不得因此取消独立核查。
+- 每开阶段/子代理/后续指令前读取 usage，wrapUp=true 时不得开新阶段、预览、代理或额外研究，只让已运行任务停在可证安全边界和写交接；只做停止/收尾沟通。cachedTokens等仅供定位开销，原softLimit/hardLimit继续按全部输入（含缓存）+输出，不能减去缓存或调整上限。所有保护、题目证据、发布权与用户约束保持不变。` };
 };
 // 2026-11-24 user: a dropped connection must not cost the whole slot. A session that dies within minutes is
 // started again after a pause; one that worked for a while is left for the next schedule, with its handoff.
@@ -81,12 +153,18 @@ const retryDelays = (process.env.NOWCODER_COLLECTION_RETRY_MS ?? '300000,600000,
   .split(',').filter(value => value.trim()).map(Number).filter(ms => Number.isFinite(ms) && ms >= 0);
 const attemptRun = () => new Promise(resolve => {
 const started = Date.now();
-let prompt;
-try { prompt = makePrompt(); } catch {
+let prepared;
+try { prepared = makePrompt(); } catch {
   resolve({ outcome: 'failed', code: null, tokens: 0, elapsedMs: Date.now() - started,
     retryable: false, detail: '无法读取面经采集提示词或交接文件，未启动采集' });
   return;
 }
+if (prepared.blocked) {
+  resolve({ outcome: 'failed', code: null, tokens: 0, elapsedMs: Date.now() - started,
+    retryable: false, detail: prepared.blocked });
+  return;
+}
+const prompt = prepared.prompt;
 let tokens = 0, usage, stopped, errors = '', blocked, unavailableModel = false;
 const meter = createRunMeter({ sessionsDir, startedAt: started });
 const child = spawn(binary, ['exec', '--skip-git-repo-check', '--sandbox', 'danger-full-access', '--cd', join(homedir(), 'code/data-collector'), '-m', model, '-c', 'model_reasoning_effort="high"',
@@ -99,7 +177,11 @@ const timer = setTimeout(() => stop('time_limit'), maxMs);
 const measure = () => {
   usage = meter.read() ?? usage;
   if (usage) tokens = Math.max(tokens, usage.tokens);
-  writeFileSync(usageFile, `${JSON.stringify({ at: new Date().toISOString(), tokens, softLimit: softTokens, hardLimit: maxTokens, elapsedMinutes: Math.round((Date.now() - started) / 60_000), wrapUp: tokens >= softTokens })}\n`, { mode: 0o600 });
+  writeFileSync(usageFile, `${JSON.stringify({ at: new Date().toISOString(), tokens,
+    ...(usage ? { meteredTokens: usage.tokens, cachedTokens: usage.cached,
+      noncachedTokens: Math.max(0, tokens - usage.cached), outputTokens: usage.output, sessions: usage.sessions } : {}),
+    softLimit: softTokens, hardLimit: maxTokens, elapsedMinutes: Math.round((Date.now() - started) / 60_000),
+    wrapUp: tokens >= softTokens })}\n`, { mode: 0o600 });
   if (tokens > maxTokens) stop('token_limit');
   else if (!usage && Date.now() - started > unmeteredMs) stop('usage_unreadable');
 };
