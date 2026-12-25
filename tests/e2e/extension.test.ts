@@ -411,10 +411,11 @@ describe('built Chrome extension', () => {
     const source = await browser!.newPage(); await serveArticleFixture(source, profileHtml, profileUrl); await source.goto(profileUrl);
     const profiles: Page[] = [];
     for (let i = 0; i < 4; i++) { const p = await browser!.newPage(); await serveArticleFixture(p, profileHtml, profileUrl); await p.goto(profileUrl); profiles.push(p); }
-    const editor = await browser!.newPage(); let clicks = 0;
-    editor.on('console', message => { if (message.text() === 'article-fixture-publish-click') clicks++; });
+    const editor = await browser!.newPage(); let clicks = 0; const observedParagraphs: string[][] = [];
+    editor.on('console', message => { if (message.text() === 'article-fixture-publish-click') clicks++; if (message.text().startsWith('article-fixture-paragraphs:')) observedParagraphs.push(JSON.parse(message.text().slice('article-fixture-paragraphs:'.length))); });
     const detail = `<section class="main-user-top"><div class="user-nickname"><a href="/users/544222414">测试创作者</a></div></section><h1>${title}</h1><div class="feed-content-text" style="white-space:pre-wrap">${body}</div><div class="user-nickname"><a href="/users/1111">推荐卡片</a></div>`;
-    const editorHtml = `<html><body><header><a role="button">发布</a></header><div class="nc-nav-header-profile" hidden><div class="name"><a href="/users/544222414">本人</a></div></div><input maxlength="50" placeholder="标题"><div id="nc-e-textarea-1" contenteditable="true"><p><br></p></div><button disabled>发布</button><script>const box=document.querySelector('[contenteditable]'),button=document.querySelector('button');box.addEventListener('beforeinput',e=>{e.preventDefault();box.innerText=e.data;button.disabled=false;});button.onclick=()=>{console.log('article-fixture-publish-click');history.replaceState(null,'',${JSON.stringify(postUrl)});document.body.innerHTML=${JSON.stringify(detail)};};</script></body></html>`;
+    // Real article editor is Slate: a cancelled beforeinput updates its paragraph model asynchronously.
+    const editorHtml = `<html><body><header><a role="button">发布</a></header><div class="nc-nav-header-profile" hidden><div class="name"><a href="/users/544222414">本人</a></div></div><input maxlength="50" placeholder="标题"><div id="nc-e-textarea-1" contenteditable="true"><p data-slate-node="element"><span data-slate-leaf><span data-slate-zero-width="n">\uFEFF<br></span></span></p></div><button disabled>发布</button><script>const box=document.querySelector('[contenteditable]'),button=document.querySelector('button'),paragraphs=['']; const render=()=>{box.replaceChildren(...paragraphs.map(value=>{const p=document.createElement('p'),leaf=document.createElement('span'),span=document.createElement('span');p.setAttribute('data-slate-node','element');leaf.setAttribute('data-slate-leaf','true');span.setAttribute(value?'data-slate-string':'data-slate-zero-width','true');span.textContent=value||'\uFEFF';leaf.append(span);p.append(leaf);return p;}));button.disabled=!paragraphs.some(Boolean);};box.addEventListener('beforeinput',e=>{if(e.inputType!=='insertText'&&e.inputType!=='insertParagraph')return;e.preventDefault();if(e.inputType==='insertParagraph')paragraphs.push('');else paragraphs[paragraphs.length-1]+=e.data||'';queueMicrotask(render);});button.onclick=()=>{console.log('article-fixture-paragraphs:'+JSON.stringify(paragraphs));console.log('article-fixture-publish-click');history.replaceState(null,'',${JSON.stringify(postUrl)});document.body.innerHTML=${JSON.stringify(detail)};};</script></body></html>`;
     await serveArticleFixture(editor, editorHtml, editorUrl); await editor.goto(editorUrl);
     const { page: panel, worker } = await sidePanelFor(source);
     const savedRole = await panel.evaluate(async () => chrome.runtime.sendMessage({ type: 'connection.role.set', role: 'articles' }));
@@ -445,7 +446,7 @@ describe('built Chrome extension', () => {
     expect(published).toMatchObject({ publication: { state: 'published', evidence: 'observed' }, receipt: { url: postUrl, title, accountId: '544222414' } });
     expect(published.receipt.body.replace(/\s+/gu, ' ').trim()).toBe(body.replace(/\s+/gu, ' ').trim());
     expect(await request(`/${id}/publish`, 'POST', input)).toMatchObject({ publication: { state: 'published' } });
-    expect(clicks).toBe(1); expect(source.isClosed()).toBe(false);
+    expect(clicks).toBe(1); expect(observedParagraphs).toEqual([body.split(/\r?\n/u).map(line => line.trim()).filter(Boolean)]); expect(source.isClosed()).toBe(false);
     expect(profiles.every(p => p.isClosed())).toBe(true); expect(editor.isClosed()).toBe(true);
   });
   it.each([
