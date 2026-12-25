@@ -420,6 +420,16 @@ export class FeJourneyCandidateIndex {
           .filter(entry => {
             if (entry.source !== document.source) return false;
             if (document.source !== 'nowcoder') return true;
+            // A weak SimHash match must not let a low-evidence source (for example,
+            // career advice under the same display name) suppress a real interview.
+            // Exact body, question fingerprint and URL matches remain authoritative.
+            if (evidenceGrade === 'A' || evidenceGrade === 'B') {
+              const representative = this.entries.find(item => item.id === entry.representativeId);
+              if (!(entry.evidenceGrade === 'A' || entry.evidenceGrade === 'B')
+                || !(representative?.evidenceGrade === 'A' || representative?.evidenceGrade === 'B')) {
+                return false;
+              }
+            }
             return Boolean(
               company &&
               authorKey &&
