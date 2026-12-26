@@ -83,7 +83,7 @@ export interface RunSummary { runId: string; status: string; message?: string; r
 export interface Attempt { key: string; state: string; replyUrl?: string }
 export interface Packet {
   id: string; sourceId: string; canonicalUrl: string; sourceConflict: boolean; anchorOptions: string[];
-  currentPost: { title: string; body: string; images: unknown[] };
+  currentPost: { title: string; titleKind?:'absent'; body: string; images: unknown[] };
   conversation: { comments: Array<{ text: string; isAuthor?: boolean; likes: number | null }>; coverage: { total: number | null; complete: boolean } };
   draftEnvelope: { schemaVersion: 1; opportunityId: string; revision: number; contextHash: string; conversationHash: string };
 }
@@ -142,11 +142,13 @@ const AD_POST = /内推码|内推链接|可以\s*tt|私信我|加\s*(v|vx|微|wx
 /** Hot posts are read from text even with images or a long comment thread; only unusable records are skipped. */
 export function hotSkipReason(packet: Packet): string | undefined {
   if (packet.sourceConflict) return 'source-conflict';
+  if (packet.currentPost.titleKind === 'absent') return 'untitled-review-only';
   if (packet.anchorOptions.length === 0) return 'no-anchor';
   return undefined;
 }
 export function packetSkipReason(packet: Packet): string | undefined {
   if (packet.sourceConflict) return 'source-conflict';
+  if (packet.currentPost.titleKind === 'absent') return 'untitled-review-only';
   if (packet.currentPost.images.length > 0) return 'post-has-images';
   if (packet.conversation.coverage.total === null || !packet.conversation.coverage.complete) return 'comment-coverage-incomplete';
   if (packet.currentPost.body.trim().length < 30) return 'body-too-short';

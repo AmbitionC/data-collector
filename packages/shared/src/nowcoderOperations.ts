@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { MAX_REPLY_CHARACTERS } from './nowcoderReplyStyle.js';
-import { nowcoderConversationSchema, nowcoderContextChangesSchema, nowcoderOperationDiagnosticsSchema, nowcoderOperationFailureSchema } from './nowcoderConversation.js';
+import { nowcoderConversationSchema, nowcoderContextChangesSchema, nowcoderOperationDiagnosticsSchema, nowcoderOperationFailureSchema, nowcoderTitleFields, validNowcoderTitleEvidence } from './nowcoderConversation.js';
 import { articlePostUrlSchema } from './nowcoderArticles.js';
 
 export const NOWCODER_OPERATIONS_CAPABILITY = 'nowcoder-operations-v1';
@@ -49,7 +49,7 @@ export const operationPublicationSchema = z.object({
 export const nowcoderOperationSchema = z.object({
   schemaVersion: z.literal(1), visibility: z.literal('private'),
   id: operationIdSchema, sourceId: z.string().regex(/^[a-f0-9]{12}$/u),
-  canonicalUrl: operationSourceUrlSchema, title: z.string().trim().min(1).max(500),
+  canonicalUrl: operationSourceUrlSchema, title: z.string().trim().min(1).max(500), ...nowcoderTitleFields,
   body: z.string().trim().min(2).max(24_000), contextHash: hashSchema,
   collectedAt: z.iso.datetime(), createdAt: z.iso.datetime(), updatedAt: z.iso.datetime(),
   revision: z.number().int().positive(), status: operationStatusSchema,
@@ -59,6 +59,7 @@ export const nowcoderOperationSchema = z.object({
   draftConversationHash: hashSchema.optional(),
   publicationAttempts: z.array(operationPublicationSchema).max(20).optional(),
 }).strict().superRefine((entry, context) => {
+  if (!validNowcoderTitleEvidence(entry,entry.canonicalUrl)) context.addIssue({code:'custom',path:['titleKind'],message:'无标题来源证据不匹配'});
   if (['drafted', 'reviewed', 'replied'].includes(entry.status) && !entry.drafts) {
     context.addIssue({ code: 'custom', path: ['drafts'], message: '该处理状态必须有回复草稿' });
   }

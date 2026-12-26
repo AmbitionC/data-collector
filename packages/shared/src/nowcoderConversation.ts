@@ -1,13 +1,20 @@
 import { z } from 'zod';
 
 export const NOWCODER_BROWSER_OPERATIONS_CAPABILITY = 'nowcoder-browser-operations-v1';
+export const NOWCODER_UNTITLED_LABEL = '无独立标题的动态';
+export const NOWCODER_UNTITLED_PROOF = 'matched-feed-state-v1';
+export const nowcoderTitleFields = {titleKind:z.literal('absent').optional(),titleProof:z.literal(NOWCODER_UNTITLED_PROOF).optional()};
+export function validNowcoderTitleEvidence(value: {title:string;titleKind?:'absent'|undefined;titleProof?:typeof NOWCODER_UNTITLED_PROOF|undefined}, url:string): boolean {
+  return value.titleKind === 'absent' ? value.titleProof === NOWCODER_UNTITLED_PROOF && value.title === NOWCODER_UNTITLED_LABEL
+    && /^https:\/\/www\.nowcoder\.com\/feed\/main\/detail\/[a-z0-9]+$/iu.test(url) : value.titleProof === undefined;
+}
 const sourceUrl = z.string().url().max(4096).refine(value => /^https:\/\/www\.nowcoder\.com\/(?:discuss\/\d+|feed\/main\/detail\/[a-z0-9]+)$/iu.test(value));
 const commentUrl = z.string().url().max(4096).refine(value => /^https:\/\/www\.nowcoder\.com\/discuss\/comment\/\d+$/u.test(value));
 const imageUrl = z.string().url().max(4096).refine(value => new URL(value).protocol === 'https:');
 export const nowcoderConversationSchema = z.object({
   sourceUrl,
   readAt: z.iso.datetime(),
-  post: z.object({ title: z.string().min(1).max(500), body: z.string().min(2).max(24_000), images: z.array(imageUrl).max(30) }).strict(),
+  post: z.object({ title: z.string().min(1).max(500), ...nowcoderTitleFields, body: z.string().min(2).max(24_000), images: z.array(imageUrl).max(30) }).strict(),
   comments: z.array(z.object({
     url: commentUrl, parentUrl: commentUrl.nullable(), text: z.string().max(5000),
     images: z.array(imageUrl).max(12), isAuthor: z.boolean(), likes: z.number().int().nonnegative().nullable(),
@@ -17,7 +24,7 @@ export const nowcoderConversationSchema = z.object({
     pagesRead: z.number().int().min(1).max(3), hasMore: z.boolean(), complete: z.boolean(),
     limitations: z.array(z.string().max(300)).max(10),
   }).strict(),
-}).strict().refine(snapshot => new TextEncoder().encode(JSON.stringify(snapshot)).length <= 1_400_000, '评论上下文超过私有载荷上限');
+}).strict().refine(snapshot=>validNowcoderTitleEvidence(snapshot.post,snapshot.sourceUrl),'无标题来源证据不匹配').refine(snapshot => new TextEncoder().encode(JSON.stringify(snapshot)).length <= 1_400_000, '评论上下文超过私有载荷上限');
 export type NowcoderConversationSnapshot = z.infer<typeof nowcoderConversationSchema>;
 export const nowcoderOperationActionSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('context'), url: sourceUrl, maxPages: z.number().int().min(1).max(3).default(1) }).strict(),

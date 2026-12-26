@@ -1,3 +1,4 @@
+import { canonicalizeUrl } from '@data-collector/shared';
 import { buildDocument, elementText, parsePublishedAt } from './common.js';
 import { ExtractionError, type Clock } from './types.js';
 export { extractNowcoderHotList } from './nowcoderHot.js';
@@ -351,6 +352,51 @@ function explicitAccessPageCode(document: Document): 'RATE_LIMITED' | 'AUTH_REQU
   return undefined;
 }
 
+function hasUntitledFeedEvidence(doc: Document, url: string, body: Element | null, isVisible: (node: Element) => boolean, normalized: (value: string) => string): boolean {
+  // Absence alone is not proof: require the unique matched feed state to
+  // explicitly expose an empty title and the exact visible body. Do not infer
+  // identity from the browser tab label, a sibling card or the body's first line.
+  const match = url.match(/^https:\/\/www\.nowcoder\.com\/feed\/main\/detail\/([a-z0-9]+)$/iu);
+  if (!match || !body || !body.matches('.feed-content-text') || !isVisible(body)
+      || body.closest('aside,nav,.comment-list,.comment-box,.subcomment-box')
+      || doc.querySelectorAll('.feed-content-text').length !== 1
+      || doc.querySelector('h1,.post-title,.discuss-title,[class*="post-title"],[class*="discuss-title"]')) return false;
+  const counter = doc.querySelector('.comment-title'), list = doc.querySelector('.comment-list');
+  if (!counter || !list || !isVisible(counter) || !isVisible(list) || !normalized(counter.textContent ?? '')
+      || [...doc.querySelectorAll('.loading,.is-loading,.el-loading-mask,[role="progressbar"],[aria-busy="true"]')].some(isVisible)) return false;
+  const visibleBody = normalized((body as HTMLElement).innerText ?? body.textContent ?? '');
+  if (visibleBody.length < 2 || /(?:展开全文|展开全部|阅读全文|显示全部|继续查看|剩余\d{1,3}%内容)/u.test(visibleBody)
+      || /^(?:正在加载|加载中|loading)[.。…]*$/iu.test(visibleBody)
+      || [...body.querySelectorAll('.vue-ellipsis-js-suffix,[aria-expanded="false"]')].some(isVisible)) return false;
+  const scripts = [...doc.querySelectorAll<HTMLScriptElement>('script[type="application/json"]')];
+  let budget = 5000, bytes = 0;
+  const objects: Record<string, unknown>[] = [];
+  for (const script of scripts) {
+    const raw = script.textContent ?? ''; bytes += raw.length;
+    if (bytes > 1_000_000) return false;
+    let value: unknown; try { value = JSON.parse(raw); } catch { continue; }
+    const pending: unknown[] = [value];
+    while (pending.length) {
+      if (--budget < 0) return false;
+      const item = pending.pop();
+      if (!item || typeof item !== 'object') continue;
+      if (Array.isArray(item)) { for (const child of item) pending.push(child); continue; }
+      const obj = item as Record<string, unknown>;
+      if (['id','contentId','postId','discussId'].some(key => obj[key] === match[1])) objects.push(obj);
+      for (const child of Object.values(obj)) pending.push(child);
+    }
+  }
+  if (objects.length !== 1) return false;
+  const obj = objects[0]!;
+  if (['id','contentId','postId','discussId'].some(key => Object.prototype.hasOwnProperty.call(obj,key) && obj[key] !== match[1])) return false;
+  const titleFields = ['title','subject'].filter(key => Object.prototype.hasOwnProperty.call(obj,key));
+  if (!titleFields.length || !titleFields.every(key => obj[key] === null || obj[key] === '')) return false;
+  const bodies = ['content','contentHtml','postContent','description'].filter(key => Object.prototype.hasOwnProperty.call(obj,key));
+  // Only exact plain-text corroboration is implemented. An HTML payload or a
+  // different semantic representation stays unknown until independently proven.
+  return bodies.length > 0 && bodies.every(key => typeof obj[key] === 'string' && normalized(obj[key] as string) === visibleBody);
+}
+
 export function extractNowcoder(document: Document, url: URL, now: Clock) {
   const accessPageCode = explicitAccessPageCode(document);
   if (accessPageCode) {
@@ -394,6 +440,15 @@ export function extractNowcoder(document: Document, url: URL, now: Clock) {
     now(),
   ) ?? embedded?.createdAt;
   const contentAccess = contentAccessOf(document, content, primary);
+  const canonicalUrl = canonicalizeUrl(url).href;
+  const feed = /^https:\/\/www\.nowcoder\.com\/feed\/main\/detail\/[a-z0-9]+$/iu.test(canonicalUrl);
+  const norm = (value: string) => value.replace(/[\s\u200b-\u200d\ufeff]+/gu, '').normalize('NFKC');
+  const noTitle = feed && !embedded?.title && hasUntitledFeedEvidence(document, canonicalUrl, primary, node => !isHidden(node), norm);
+  const titleMetadata = noTitle ? { nowcoderTitleKind: 'absent', nowcoderTitleProof: 'matched-feed-state-v1' }
+    : feed && !(() => { const heading=firstWithin(document,TITLE_SELECTORS,true); return heading && visibleText(heading); })() ? { nowcoderTitleKind: 'unknown' } : {};
+  // An embedded title used for legacy display is not proof of a rendered
+  // independent heading. A feed without that heading stays review-blocked
+  // unless the stronger matched empty-title contract applies.
   return buildDocument({
     source: 'nowcoder',
     kind: 'post',
@@ -404,6 +459,6 @@ export function extractNowcoder(document: Document, url: URL, now: Clock) {
     ...(author ? { author } : {}),
     ...(publishedAt ? { publishedAt } : {}),
     ...(contentAccess !== 'full' ? { truncated: true } : {}),
-    sourceMetadata: { contentAccess },
+    sourceMetadata: { contentAccess, ...titleMetadata },
   });
 }

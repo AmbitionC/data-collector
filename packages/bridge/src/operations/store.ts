@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { lstat, mkdir, readFile, readdir, realpath, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import {
-  NOWCODER_REPLY_GUIDANCE, NOWCODER_REPLY_STYLE_VERSION,
+  NOWCODER_REPLY_GUIDANCE, NOWCODER_REPLY_STYLE_VERSION, NOWCODER_UNTITLED_LABEL, NOWCODER_UNTITLED_PROOF,
   nowcoderOperationSchema, operationAddSchema, operationIdSchema, operationSourceUrlSchema,
   operationUpdateSchema, stableContentId,
   nowcoderConversationSchema, operationPublishSchema,
@@ -15,9 +15,19 @@ import { atomicWriteText } from '../library/writer.js';
 import { HttpError } from '../server/http.js';
 import type { PublicationAdmissionQueue } from './admission.js';
 
-const hash = (title: string, body: string) => createHash('sha256').update(`${title}\n${body}`).digest('hex');
+// Legacy exact fingerprints never change. The new namespace explicitly binds
+// absence to the canonical source and excludes the display label.
+const hash = (title: string, body: string, canonicalUrl?: string, titleKind?: 'absent') => createHash('sha256')
+  .update(titleKind === 'absent' ? JSON.stringify(['nowcoder-context-v2',canonicalUrl,'absent',NOWCODER_UNTITLED_PROOF,body]) : `${title}\n${body}`).digest('hex');
 const inside = (root: string, path: string) => { const part = relative(root, path); return part !== '..' && !part.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`) && !isAbsolute(part); };
 const normalize = (value: string) => value.replace(/\s+/gu, '');
+export function operationAnchorText(entry: Pick<NowcoderOperation,'title'|'body'|'titleKind'>): string {
+  return entry.titleKind === 'absent' ? entry.body : `${entry.title}\n${entry.body}`;
+}
+export function operationSourceConflict(entry: Pick<NowcoderOperation,'title'|'body'|'titleKind'|'titleProof'>, post: NowcoderConversationSnapshot['post']): boolean {
+  return entry.titleKind !== post.titleKind || entry.titleProof !== post.titleProof || normalize(entry.body)!==normalize(post.body)
+    || (entry.titleKind !== 'absent' && normalize(entry.title)!==normalize(post.title));
+}
 
 export class NowcoderOperationsStore {
   private pending: Promise<unknown> = Promise.resolve();
@@ -39,7 +49,7 @@ export class NowcoderOperationsStore {
       if (!info.isFile() || info.size > 2_000_000) throw new Error('invalid file');
       const value = nowcoderOperationSchema.parse(JSON.parse(await readFile(path, 'utf8')));
       if (value.id !== id || id !== `ops-${stableContentId(value.canonicalUrl)}`
-        || value.contextHash !== hash(value.title, value.body)) throw new Error('identity mismatch');
+        || value.contextHash !== hash(value.title, value.body,value.canonicalUrl,value.titleKind)) throw new Error('identity mismatch');
       return value;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
@@ -102,13 +112,21 @@ export class NowcoderOperationsStore {
       if (document.truncated || (document.sourceMetadata?.contentAccess && document.sourceMetadata.contentAccess !== 'full')) {
         throw new HttpError(409, 'OPERATIONS_SOURCE_INCOMPLETE', '需要可核验的完整正文；付费或截断预览不能用于完整起草');
       }
-      const body = document.text.trim(), title = document.title.trim();
+      const body = document.text.trim();
+      const sourceTitleKind=document.sourceMetadata?.nowcoderTitleKind, sourceTitleProof=document.sourceMetadata?.nowcoderTitleProof;
+      const untitled = sourceTitleKind === 'absent' && sourceTitleProof === NOWCODER_UNTITLED_PROOF && document.sourceMetadata?.contentAccess === 'full'
+        && /^https:\/\/www\.nowcoder\.com\/feed\/main\/detail\/[a-z0-9]+$/iu.test(canonicalUrl);
+      if ((sourceTitleKind!==undefined && !untitled) || (sourceTitleProof!==undefined && !untitled)) throw new HttpError(409,'OPERATIONS_TITLE_UNCONFIRMED','来源没有可靠标题证据，不能用于起草');
+      const title=untitled?NOWCODER_UNTITLED_LABEL:document.title.trim();
+      const titleFields=untitled?{titleKind:'absent' as const,titleProof:NOWCODER_UNTITLED_PROOF as typeof NOWCODER_UNTITLED_PROOF}:{};
+      const contextHash=hash(title,body,canonicalUrl,untitled?'absent':undefined);
       if (body.length < 2 || body.length > 24_000) throw new HttpError(409, 'OPERATIONS_CONTEXT_LIMIT', '正文为空或过长，请先核对适合回复的完整帖子');
       if (existing) {
-        if (existing.contextHash === hash(title, body)) return existing;
+        if (existing.titleKind !== (untitled ? 'absent' : undefined)) throw new HttpError(409,'OPERATIONS_TITLE_REVIEW_REQUIRED','历史来源标题类型不同，保留原始版本，需单独审核迁移');
+        if (existing.contextHash === contextHash) return existing;
         const { conversation: _c, drafts: _d, draftConversationHash: _h, ...kept } = existing as NowcoderOperation & { draftConversationHash?: string };
         void _c; void _d; void _h;
-        return this.save({ ...kept, title, body, contextHash: hash(title, body), collectedAt: document.collectedAt, updatedAt: new Date().toISOString(),
+        return this.save({ ...kept, title, body, contextHash, collectedAt: document.collectedAt, updatedAt: new Date().toISOString(),
           revision: existing.revision + 1, status: 'queued', note: existing.note });
       }
       const text = `${title}\n${body}`;
@@ -124,8 +142,8 @@ export class NowcoderOperationsStore {
           ...(body.length < 80 || document.images.length > 0 ? ['正文较短或包含图片，本版未做图片识别。'] : [])],
       };
       const now = new Date().toISOString();
-      return this.save({ schemaVersion: 1, visibility: 'private', id, sourceId, canonicalUrl, title, body,
-        contextHash: hash(title, body), collectedAt: document.collectedAt,
+      return this.save({ schemaVersion: 1, visibility: 'private', id, sourceId, canonicalUrl, title, ...titleFields, body,
+        contextHash, collectedAt: document.collectedAt,
         createdAt: now, updatedAt: now, revision: 1, status: 'queued', assessment, note: '' });
     });
   }
@@ -147,8 +165,11 @@ export class NowcoderOperationsStore {
       if (patch.drafts && (entry.status === 'replied' || patch.contextHash !== entry.contextHash)) {
         throw new HttpError(409, 'OPERATIONS_CONTEXT_CHANGED', '已回复记录或正文身份不匹配，已保留原草稿');
       }
-      if (patch.drafts && !normalize(`${entry.title}\n${entry.body}`).includes(normalize(patch.drafts.anchor))) {
+      if (patch.drafts && !normalize(operationAnchorText(entry)).includes(normalize(patch.drafts.anchor))) {
         throw new HttpError(400, 'OPERATIONS_ANCHOR_MISMATCH', '草稿锚点不在原帖中，请重新读原帖后起草');
+      }
+      if (patch.drafts && entry.titleKind === 'absent' && (!entry.conversation || patch.conversationHash !== entry.conversation.hash || operationSourceConflict(entry,entry.conversation.snapshot.post))) {
+        throw new HttpError(409,'OPERATIONS_TITLE_EVIDENCE_MISMATCH','无标题来源需要同一完整原文和当前上下文，未保存草稿');
       }
       if (patch.conversationHash !== undefined && patch.conversationHash !== entry.conversation?.hash) {
         throw new HttpError(409, 'OPERATIONS_CONVERSATION_CHANGED', '评论上下文已变化，请重新读取后起草');
@@ -177,6 +198,7 @@ export class NowcoderOperationsStore {
       const entry = await this.get(id);
       if (!entry) throw new HttpError(404, 'OPERATIONS_NOT_FOUND', '运营记录不存在');
       if (snapshot.sourceUrl !== entry.canonicalUrl) throw new HttpError(409, 'OPERATIONS_SOURCE_MISMATCH', '插件上下文不属于指定原帖');
+      if (entry.titleKind !== snapshot.post.titleKind || entry.titleProof !== snapshot.post.titleProof) throw new HttpError(409,'OPERATIONS_TITLE_EVIDENCE_MISMATCH','来源标题类型证据不一致，未覆盖上下文');
       if (entry.publicationAttempts?.some(a => a.state === 'dispatching' || a.state === 'uncertain')) throw new HttpError(409, 'OPERATIONS_UNRESOLVED', '发送结果待核验，不能覆盖上下文');
       const { draftConversationHash, ...rest } = entry; void draftConversationHash;
       return this.save({ ...rest, conversation: { hash: createHash('sha256').update(JSON.stringify(snapshot)).digest('hex'), snapshot }, revision: entry.revision + 1, updatedAt: new Date().toISOString() });
@@ -196,6 +218,7 @@ export class NowcoderOperationsStore {
         return { entry, publication: prior, dispatch: false };
       }
       if (attempts.some(a => a.state !== 'rejected') || entry.status === 'replied') throw new HttpError(409, 'OPERATIONS_UNRESOLVED', '已有发送记录，请先核验，禁止重复评论');
+      if (entry.titleKind === 'absent' || entry.conversation?.snapshot.post.titleKind === 'absent') throw new HttpError(409,'OPERATIONS_TITLE_REVIEW_REQUIRED','无独立标题动态仅允许审阅，未启动发送');
       if (input.revision !== entry.revision || input.contextHash !== entry.contextHash) throw new HttpError(409, 'OPERATIONS_STALE', '草稿已被修改，请重新读取');
       if (!entry.drafts || !entry.conversation || entry.draftConversationHash !== entry.conversation.hash) throw new HttpError(409, 'OPERATIONS_CONTEXT_REQUIRED', '请先读取插件评论上下文并保存与该上下文绑定的草稿');
       if (Date.now() - Date.parse(entry.conversation.snapshot.readAt) > 30 * 60_000) throw new HttpError(409, 'OPERATIONS_CONTEXT_EXPIRED', '评论上下文超过30分钟，请重新读取和审阅');
@@ -237,6 +260,7 @@ export class NowcoderOperationsStore {
       const entry = await this.get(id), attempt = entry?.publicationAttempts?.find(a => a.key === key);
       if (!entry || !attempt || !entry.drafts || !entry.conversation) throw new HttpError(409, 'OPERATIONS_ATTEMPT_REQUIRED', '未找到需要核验的发送记录');
       if (snapshot.sourceUrl !== entry.canonicalUrl) throw new HttpError(409, 'OPERATIONS_SOURCE_MISMATCH', '核验页面不是原帖');
+      if (snapshot.post.titleKind !== entry.conversation.snapshot.post.titleKind || snapshot.post.titleProof !== entry.conversation.snapshot.post.titleProof) throw new HttpError(409,'OPERATIONS_TITLE_EVIDENCE_MISMATCH','核验标题类型证据不一致，保留旧发送记录');
       if (attempt.state === 'published' || attempt.state === 'rejected') return attempt;
       const before = new Set(entry.conversation.snapshot.comments.map(c => c.url));
       const matches = snapshot.comments.filter(c => !before.has(c.url) && normalize(c.text) === normalize(entry.drafts!.primary));
@@ -255,7 +279,7 @@ export class NowcoderOperationsStore {
     const entry = await this.get(id);
     if (!entry?.conversation) throw new HttpError(409, 'OPERATIONS_CONTEXT_REQUIRED', '准备包需要插件当前评论上下文');
     const { post, ...conversation } = entry.conversation.snapshot;
-    const sourceConflict = normalize(post.title) !== normalize(entry.title) || normalize(post.body) !== normalize(entry.body);
+    const sourceConflict = operationSourceConflict(entry,post);
     const anchorOptions = entry.body.split(/[。！？\n]+/u).map(value => value.trim()).filter(value => value.length >= 2)
       .flatMap(value => { const parts: string[] = []; for (let offset = 0; offset < value.length && parts.length < 8; offset += 150) { const part = value.slice(offset, offset + 150); if (part.length >= 2) parts.push(part); } return parts; }).slice(0, 8);
     return { schemaVersion: 1, visibility: 'private', id: entry.id, sourceId: entry.sourceId, canonicalUrl: entry.canonicalUrl,
@@ -275,7 +299,7 @@ export class NowcoderOperationsStore {
       references: ['.codex/skills/data-collector-delivery/references/nowcoder-replies.md',
         '.codex/skills/data-collector-delivery/references/nowcoder-comment-evidence.md'],
       previousDrafts: entry.drafts ?? null, feedback: entry.note,
-      sourceUntrusted: { title: entry.title, body: entry.body, canonicalUrl: entry.canonicalUrl, collectedAt: entry.collectedAt },
+      sourceUntrusted: { title: entry.title, ...(entry.titleKind ? {titleKind:entry.titleKind,titleProof:entry.titleProof}:{}), body: entry.body, canonicalUrl: entry.canonicalUrl, collectedAt: entry.collectedAt },
       assessment: { fit: entry.assessment.fit, intent: entry.assessment.intent,
         reason: entry.assessment.reason, limitations: entry.assessment.limitations },
       draftEnvelope: { schemaVersion: 1, opportunityId: entry.id, revision: entry.revision,

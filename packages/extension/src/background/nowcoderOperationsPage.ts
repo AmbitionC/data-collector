@@ -40,6 +40,50 @@ export async function runNowcoderOperationPage(input: NowcoderOperationAction | 
   });
   const normalized = (value: string) => value.replace(/[\s\u200b-\u200d\ufeff]+/gu, '').normalize('NFKC');
   const text = (node: Element | null) => ((node as HTMLElement | null)?.innerText ?? node?.textContent ?? '').trim();
+  function hasUntitledFeedEvidence(doc: Document, url: string, body: Element | null, isVisible: (node: Element) => boolean, normalized: (value: string) => string): boolean {
+    // Absence alone is not proof: require the unique matched feed state to
+    // explicitly expose an empty title and the exact visible body. Do not infer
+    // identity from the browser tab label, a sibling card or the body's first line.
+    const match = url.match(/^https:\/\/www\.nowcoder\.com\/feed\/main\/detail\/([a-z0-9]+)$/iu);
+    if (!match || !body || !body.matches('.feed-content-text') || !isVisible(body)
+        || body.closest('aside,nav,.comment-list,.comment-box,.subcomment-box')
+        || doc.querySelectorAll('.feed-content-text').length !== 1
+        || doc.querySelector('h1,.post-title,.discuss-title,[class*="post-title"],[class*="discuss-title"]')) return false;
+    const counter = doc.querySelector('.comment-title'), list = doc.querySelector('.comment-list');
+    if (!counter || !list || !isVisible(counter) || !isVisible(list) || !normalized(counter.textContent ?? '')
+        || [...doc.querySelectorAll('.loading,.is-loading,.el-loading-mask,[role="progressbar"],[aria-busy="true"]')].some(isVisible)) return false;
+    const visibleBody = normalized((body as HTMLElement).innerText ?? body.textContent ?? '');
+    if (visibleBody.length < 2 || /(?:展开全文|展开全部|阅读全文|显示全部|继续查看|剩余\d{1,3}%内容)/u.test(visibleBody)
+        || /^(?:正在加载|加载中|loading)[.。…]*$/iu.test(visibleBody)
+        || [...body.querySelectorAll('.vue-ellipsis-js-suffix,[aria-expanded="false"]')].some(isVisible)) return false;
+    const scripts = [...doc.querySelectorAll<HTMLScriptElement>('script[type="application/json"]')];
+    let budget = 5000, bytes = 0;
+    const objects: Record<string, unknown>[] = [];
+    for (const script of scripts) {
+      const raw = script.textContent ?? ''; bytes += raw.length;
+      if (bytes > 1_000_000) return false;
+      let value: unknown; try { value = JSON.parse(raw); } catch { continue; }
+      const pending: unknown[] = [value];
+      while (pending.length) {
+        if (--budget < 0) return false;
+        const item = pending.pop();
+        if (!item || typeof item !== 'object') continue;
+        if (Array.isArray(item)) { for (const child of item) pending.push(child); continue; }
+        const obj = item as Record<string, unknown>;
+        if (['id','contentId','postId','discussId'].some(key => obj[key] === match[1])) objects.push(obj);
+        for (const child of Object.values(obj)) pending.push(child);
+      }
+    }
+    if (objects.length !== 1) return false;
+    const obj = objects[0]!;
+    if (['id','contentId','postId','discussId'].some(key => Object.prototype.hasOwnProperty.call(obj,key) && obj[key] !== match[1])) return false;
+    const titleFields = ['title','subject'].filter(key => Object.prototype.hasOwnProperty.call(obj,key));
+    if (!titleFields.length || !titleFields.every(key => obj[key] === null || obj[key] === '')) return false;
+    const bodies = ['content','contentHtml','postContent','description'].filter(key => Object.prototype.hasOwnProperty.call(obj,key));
+    // Only exact plain-text corroboration is implemented. An HTML payload or a
+    // different semantic representation stays unknown until independently proven.
+    return bodies.length > 0 && bodies.every(key => typeof obj[key] === 'string' && normalized(obj[key] as string) === visibleBody);
+  }
   const attention = (code: string, message: string): Extract<NowcoderOperationResult, { kind: 'attention' }> => {
     checkpoint(pageStage);
     return { kind: 'attention', code, message, submission: clicked ? 'uncertain' : 'not_attempted', diagnostics };
@@ -116,15 +160,24 @@ export async function runNowcoderOperationPage(input: NowcoderOperationAction | 
     if (canonical(location.href) !== action.url) return attention('SOURCE_MISMATCH', '当前页不是指定原帖，未进行操作');
     let blocked = challenge(); if (blocked) return blocked;
     assertDeadline();
-    let body: Element | null = null, title = '';
+    if (action.kind === 'publish' && action.expected.post.titleKind === 'absent') return attention('POST_REVIEW_REQUIRED','无独立标题动态仅开放只读审阅，未点击发送');
+    const bodySelector = '.feed-content-text,.nc-slate-editor-content,.post-topic-des,.nc-post-content';
+    const titleSelector = 'h1,.post-title,.discuss-title';
+    const fields = () => {
+      const body = document.querySelector(bodySelector), heading = document.querySelector(titleSelector);
+      const title = heading && visible(heading) ? text(heading) : '';
+      const absent = !title && hasUntitledFeedEvidence(document, action.url, body, visible, normalized);
+      return {body, title, absent};
+    };
+    let { body, title, absent } = fields();
     for (let i = 0; i < 40; i++) {
-      body = document.querySelector('.feed-content-text,.nc-slate-editor-content,.post-topic-des,.nc-post-content');
-      title = text(document.querySelector('h1,.post-title,.discuss-title'));
-      if (body && text(body) && title && document.querySelector('.comment-title')) break;
+      ({body,title,absent} = fields());
+      if (body && text(body) && (title || absent) && document.querySelector('.comment-title')) break;
       blocked = challenge(); if (blocked) return blocked;
       await pause(250);
     }
-    if (!body || !title || !text(body)) return attention('POST_NOT_READY', '正文未完整加载，未进行操作');
+    if (!body || !text(body)) return attention('POST_NOT_READY', '正文未完整加载，未进行操作');
+    if (!title && !absent) return attention('POST_TITLE_UNCONFIRMED', '无法确认独立标题或无标题类型，未进行操作');
     if (text(body).length > 24_000 || title.length > 500) return attention('CONTEXT_LIMIT', '原帖超过有界读取范围，未截断冒充全文');
     const initialLoading = () => {
       const list = document.querySelector('.comment-list');
@@ -140,15 +193,17 @@ export async function runNowcoderOperationPage(input: NowcoderOperationAction | 
       if (!list || initialLoading() || list.querySelector('.comment-box,.subcomment-box') || document.querySelector('.el-pagination')) return null;
       return [...list.querySelectorAll('div,p,span')].some(node => node.childElementCount === 0 && visible(node) && text(node) === '暂无评论，快来抢首评~') ? 0 : null;
     };
-    const readiness = () => JSON.stringify([text(document.querySelector('h1,.post-title,.discuss-title')), text(document.querySelector('.feed-content-text,.nc-slate-editor-content,.post-topic-des,.nc-post-content')), text(document.querySelector('.comment-title')), readTotal(), fingerprint(readComments()), initialLoading()]);
+    const readiness = () => { const f=fields(); return JSON.stringify([f.title,f.absent,text(f.body),text(document.querySelector('.comment-title')),readTotal(),fingerprint(readComments()),initialLoading()]); };
+    const startedUntitled=absent;
+    const contextReady = () => { const f=fields(); return !initialLoading() && Boolean(f.body && text(f.body) && (startedUntitled ? f.absent : f.title || f.absent)); };
     const initialTotal = readTotal();
-    if (!await settle(readiness, initialTotal === null ? 2000 : initialTotal === 0 ? 1000 : 500, 5000, undefined, () => !initialLoading())) {
+    if (!await settle(readiness, absent ? 2000 : initialTotal === null ? 2000 : initialTotal === 0 ? 1000 : 500, 5000, undefined, contextReady)) {
       blocked = challenge(); if (blocked) return blocked;
       return attention('CONTEXT_NOT_STABLE', '原帖或评论仍在变化，未读取稳定语境，请稍后重试');
     }
-    title = text(document.querySelector('h1,.post-title,.discuss-title'));
-    body = document.querySelector('.feed-content-text,.nc-slate-editor-content,.post-topic-des,.nc-post-content');
-    if (!body || !title || !text(body)) return attention('POST_NOT_READY', '正文仍未就绪');
+    ({body,title,absent}=fields());
+    if (!body || !text(body)) return attention('POST_NOT_READY', '正文仍未就绪');
+    if (!title && !absent) return attention('POST_TITLE_UNCONFIRMED', '无法确认独立标题或无标题类型，未进行操作');
     if (text(body).length > 24_000 || title.length > 500) return attention('CONTEXT_LIMIT', '原帖超过有界读取范围，未截断冒充全文');
     let total = readTotal();
     const gallery = document.querySelector('.feed-img,.feed-content-imgs');
@@ -158,7 +213,7 @@ export async function runNowcoderOperationPage(input: NowcoderOperationAction | 
       const deadline = Date.now() + 2000;
       while (!images(gallery, 30).length && Date.now() < deadline) { blocked = challenge(); if (blocked) return blocked; await pause(100); }
     }
-    const post = { title: title.slice(0, 500), body: text(body).slice(0, 24_000), images: [...new Set([...images(body, 30), ...images(document.querySelector('.feed-img,.feed-content-imgs'), 30)])].slice(0, 30) };
+    const post: NowcoderConversationSnapshot['post'] = { title: absent ? '无独立标题的动态' : title.slice(0, 500), ...(absent ? {titleKind:'absent' as const,titleProof:'matched-feed-state-v1' as const}:{}), body: text(body).slice(0, 24_000), images: [...new Set([...images(body, 30), ...images(document.querySelector('.feed-img,.feed-content-imgs'), 30)])].slice(0, 30) };
     const comments = new Map<string, NowcoderConversationSnapshot['comments'][number]>();
     const maxPages = action.kind === 'context' ? action.maxPages : action.expected.coverage.pagesRead;
     let pagesRead = 0, hasMore = false, textIncomplete = false;
@@ -228,7 +283,14 @@ export async function runNowcoderOperationPage(input: NowcoderOperationAction | 
     if (new TextEncoder().encode(JSON.stringify(snapshot)).length > 1_400_000) return attention('CONTEXT_LIMIT', '评论上下文超过私有载荷上限，请缩小读取范围');
     blocked = challenge(); if (blocked) return blocked;
     if (canonical(location.href) !== action.url) return attention('SOURCE_MISMATCH', '页面已离开指定原帖，未继续操作');
+    // Do not allow a late title or changed body/identity to turn a read-only
+    // titleless capture into an apparently valid review of another source.
+    if (absent) {
+      const last=fields();
+      if (!last.absent || normalized(text(last.body))!==normalized(post.body)) return attention('POST_TITLE_UNCONFIRMED','无标题证据或正文已变化，未进行操作');
+    }
     if (action.kind === 'context') return { kind: 'context', snapshot, diagnostics };
+    if (absent || action.expected.post.titleKind === 'absent') return attention('POST_REVIEW_REQUIRED','无独立标题动态仅开放只读审阅，未点击发送');
     checkpoint('compare_context');
     if (normalized(post.title) !== normalized(action.expected.post.title) || normalized(post.body) !== normalized(action.expected.post.body)
       || JSON.stringify(post.images) !== JSON.stringify(action.expected.post.images)
