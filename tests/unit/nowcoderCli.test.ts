@@ -166,6 +166,30 @@ describe('minimal Nowcoder CLI', () => {
     expect(output.stderr()).toBe('');
   });
 
+  it('posts explicit exclusion only for an existing session, preserving the exact candidate priority', async () => {
+    const calls: unknown[] = [];
+    const output = io();
+    const code = await runNowcoderCli([...sessionRunArgs, '--candidate', 'candidate-first',
+      '--exclude-candidate', 'candidate-excluded=OWN_SOURCE'], output.target, {
+      authenticate: async () => ({ baseUrl: 'http://127.0.0.1:17321', token: 'secret' }),
+      fetch: async (_input, init = {}) => { calls.push(JSON.parse(String(init.body))); return json({ run: runningRun() }, 202); },
+    });
+    expect(code).toBe(0);
+    expect(calls).toEqual([{ searchSessionId: session.id, selectedCandidateIds: ['candidate-first'], idempotencyKey: 'key-1', deliveryAuthorized: true,
+      excludedCandidates: [{ candidateId: 'candidate-excluded', reason: 'OWN_SOURCE' }] }]);
+  });
+
+  it.each([
+    ['--exclude-candidate', 'x'],
+    ['--exclude-candidate', 'x='],
+    ['--exclude-candidate', '=OWN_SOURCE'],
+    ['--exclude-candidate', 'x=SKIP_QUALITY'],
+    ['--exclude-candidate', 'x=OWN_SOURCE', '--exclude-candidate', 'x=PRIOR_EXCLUDED_SOURCE'],
+    ['--candidate', 'x', '--exclude-candidate', 'x=OWN_SOURCE'],
+  ])('rejects malformed or conflicting explicit exclusions', (...flags) => {
+    expect(() => parseNowcoderCliArgs([...sessionRunArgs, ...flags])).toThrow();
+  });
+
   it('preserves a Bridge rejection for a candidate outside the frozen session', async () => {
     const output = io();
     let requests = 0;

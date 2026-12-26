@@ -220,6 +220,7 @@ const DIRECTED_ROUTE_ERRORS: Record<string, {
     code: 'NOWCODER_CANDIDATE_NOT_OWNED',
     message: '所选候选不属于该牛客搜索会话',
   },
+  '显式排除后候选不足目标': { status: 409, code: 'NOWCODER_EXCLUSION_TARGET_UNAVAILABLE', message: '显式排除后候选不足原目标' },
   '幂等键已用于不同请求': {
     status: 409,
     code: 'NOWCODER_IDEMPOTENCY_CONFLICT',

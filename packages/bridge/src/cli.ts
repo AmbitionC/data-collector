@@ -108,6 +108,7 @@ export interface ParsedNowcoderCommand {
   action: NowcoderAction;
   queries: string[];
   selectedCandidateIds: string[];
+  excludedCandidates?: Array<{ candidateId: string; reason: "OWN_SOURCE" | "PRIOR_EXCLUDED_SOURCE" }>;
   target?: number;
   maxPagesPerQuery?: number;
   maxRequests?: number;
@@ -129,8 +130,9 @@ class NowcoderCliError extends Error {
 
 const NOWCODER_USAGE = [
   '用法：data-collector nowcoder preview --query Q... --target N --latest [--max-pages 1..4] [--max-requests 1..24]',
-  '或：data-collector nowcoder run (--session ID [--candidate ID...] | --query Q... --target N) --latest --deliver --idempotency-key KEY [--wait MS]',
+  '或：data-collector nowcoder run (--session ID [--candidate ID...] [--exclude-candidate ID=REASON...] | --query Q... --target N) --latest --deliver --idempotency-key KEY [--wait MS]',
   '--candidate 可重复，按输入顺序优先处理，最多 24 个且不能重复，仅用于已有 session',
+  '--exclude-candidate 仅用于已有 session，显式排除确定的 OWN_SOURCE 或 PRIOR_EXCLUDED_SOURCE，不能与优先候选重叠',
   '或：data-collector nowcoder status --run ID',
   '或：data-collector nowcoder cancel --run ID',
   '或：data-collector nowcoder retry --run ID --idempotency-key KEY [--wait MS]',
@@ -149,9 +151,10 @@ function parseNowcoderCommand(args: string[]): ParsedNowcoderCommand {
   const values = new Map<string, string>();
   const queries: string[] = [];
   const candidateIds: string[] = [];
+  const exclusionValues: Array<{ candidateId: string; reason: string }> = [];
   const switches = new Set<string>();
   const valueFlags = new Set([
-    '--query', '--candidate', '--target', '--session', '--run', '--idempotency-key', '--wait',
+    '--query', '--candidate', '--exclude-candidate', '--target', '--session', '--run', '--idempotency-key', '--wait',
     '--port', '--library', '--config', '--max-pages', '--max-requests',
   ]);
   const switchFlags = new Set(['--latest', '--deliver']);
@@ -170,6 +173,10 @@ function parseNowcoderCommand(args: string[]): ParsedNowcoderCommand {
       queries.push(value);
     } else if (flag === '--candidate') {
       candidateIds.push(value);
+    } else if (flag === '--exclude-candidate') {
+      const split = value.lastIndexOf('=');
+      if (split <= 0) return nowcoderUsage();
+      exclusionValues.push({ candidateId: value.slice(0, split), reason: value.slice(split + 1) });
     } else {
       if (values.has(flag)) return nowcoderUsage();
       values.set(flag, value);
@@ -200,6 +207,11 @@ function parseNowcoderCommand(args: string[]): ParsedNowcoderCommand {
   const candidates = nowcoderDirectedStartRequestSchema.shape.selectedCandidateIds.safeParse(candidateIds);
   if (!candidates.success || new Set(candidates.data).size !== candidates.data.length
     || (candidateIds.length > 0 && (action !== 'run' || sessionId === undefined || queries.length > 0))) return nowcoderUsage();
+  const exclusions = nowcoderDirectedStartRequestSchema.shape.excludedCandidates.safeParse(exclusionValues.length ? exclusionValues : undefined);
+  if (!exclusions.success) return nowcoderUsage();
+  if (exclusions.data && (action !== 'run' || !sessionId || queries.length > 0
+    || new Set(exclusions.data.map(item => item.candidateId)).size !== exclusions.data.length
+    || exclusions.data.some(item => candidates.data.includes(item.candidateId)))) return nowcoderUsage();
   const connectionFlags = new Set(['--port', '--library', '--config']);
   const actionFlags = new Set([...values.keys()].filter(flag => !connectionFlags.has(flag)));
   const onlyActionFlags = (...allowed: string[]): boolean => (
@@ -230,6 +242,7 @@ function parseNowcoderCommand(args: string[]): ParsedNowcoderCommand {
     action,
     queries,
     selectedCandidateIds: candidates.data,
+    ...(exclusions.data ? { excludedCandidates: exclusions.data } : {}),
     ...(target === undefined ? {} : { target }),
     ...(maxPagesPerQuery === undefined ? {} : { maxPagesPerQuery }),
     ...(maxRequests === undefined ? {} : { maxRequests }),
@@ -460,6 +473,7 @@ export async function runNowcoderCli(
           body: JSON.stringify({
             searchSessionId,
             selectedCandidateIds: command.selectedCandidateIds,
+            ...(command.excludedCandidates ? { excludedCandidates: command.excludedCandidates } : {}),
             idempotencyKey: command.idempotencyKey,
             deliveryAuthorized: true,
           }),
