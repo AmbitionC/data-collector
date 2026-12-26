@@ -188,6 +188,64 @@ describe('nowcoder collection runner', () => {
     expect(prompt).toContain(draft.sha256);
   });
 
+  it.each(['ok', 'freeze', 'ledger', 'trace', 'ci', 'content', 'technical', 'head', 'flags', 'hint-off', 'malformed-head', 'missing-ci-id', 'zero-ci-id', 'content-rejected', 'owner-drift', 'run-drift', 'ledger-crossref'])(
+    'resumes frozen review only with exact saved receipts (%s)', async fault => {
+      const stateFile = join(home, 'state.json');
+      const ref = (name: string, value: unknown) => {
+        const path = join(home, name);
+        const raw = JSON.stringify(value);
+        writeFileSync(path, raw);
+        return { path, sha256: createHash('sha256').update(raw).digest('hex') };
+      };
+      const candidateCommit = 'a'.repeat(40), baseCommit = 'b'.repeat(40), publicationDigest = 'c'.repeat(64);
+      const finalQuestionLedger = ref('ledger.json', { synthetic: true });
+      const closeoutLedger = fault === 'ledger-crossref' ? ref('other-ledger.json', { synthetic: 'other' }) : finalQuestionLedger;
+      const freeze = ref('freeze.json', { baseCommit, reviewedHeadSha: candidateCommit, publicationDigest, questionLedger: finalQuestionLedger });
+      const actualSkillExecutionTrace = ref('trace.json', { synthetic: true });
+      const sourceReview = ref('source.json', { synthetic: true });
+      const contentStatus = fault === 'content-rejected' ? 'FULL_REJECTED' : 'NOT_APPROVED_INCOMPLETE_WRAP_UP';
+      const content = { ...ref('content.json', { reviewedHeadSha: candidateCommit, publicationDigest, decision: 'not_approved', status: contentStatus, privateNote: 'sensitive-parsed-receipt' }), decision: 'not_approved', status: contentStatus };
+      const technical = { ...ref('technical.json', { candidateCommit, publicationDigest, decision: 'PASS_BOUNDED_LOCAL_SINGLE_OWNER_GATE' }), decision: 'PASS_BOUNDED_LOCAL_SINGLE_OWNER_GATE' };
+      const ciRunId = fault === 'missing-ci-id' ? undefined : fault === 'zero-ci-id' ? 0 : 42;
+      const ci = { runId: ciRunId, conclusion: 'success', evidence: ref('ci.json', { id: ciRunId, head_sha: candidateCommit, conclusion: 'success', status: 'completed' }) };
+      const safeCheckpoint = ref('closeout.json', { candidateCommit, baseCommit, publicationDigest, prNumber: 290, prDraft: true, ownerIntentSubmitted: false, prCiRunId: ciRunId, originalRunId: fault === 'run-drift' ? 'other-run' : 'run-1', prCiConclusion: 'success', stage: 'frozen_content_review_incomplete', status: 'round_closed_wrap_up_unpublished', publishedOrCounted: false, freeze, questionLedger: closeoutLedger, processingFinal: actualSkillExecutionTrace, sourceReview, finalReviews: { content, technical } });
+      const publication = {
+        status: 'draft_pr_frozen_unpublished', stage: 'frozen_content_review_incomplete', requiresUser: false,
+        publishedOrCounted: false, roundClosed: true, resumeNextRound: true, originalRuns: [{ runId: 'run-1', sourceReview }],
+        rejectedRuns: [{ runId: 'run-2', sourceReview: ref('reject.json', {}) }],
+        draft: ref('draft.json', 'sensitive fixture'), processingManifest: ref('manifest.json', {}),
+        safeCheckpoint, candidateCommit, baseCommit, publicationDigest, prNumber: 290, freeze, finalQuestionLedger,
+        actualSkillExecutionTrace, ci, finalReviews: { content, technical },
+      };
+      const tamper = { freeze, ledger: finalQuestionLedger, trace: actualSkillExecutionTrace, ci: ci.evidence, content, technical }[fault];
+      if (tamper) writeFileSync(tamper.path, 'changed');
+      if (fault === 'head') publication.candidateCommit = 'd'.repeat(40);
+      if (fault === 'malformed-head') Object.assign(publication, { candidateCommit: { toString: null, valueOf: null } });
+      if (fault === 'flags') publication.publishedOrCounted = true;
+      if (fault === 'owner-drift') Object.assign(publication, { ownerIntentSubmitted: true });
+      if (fault === 'hint-off') writeFileSync(content.path, 'changed');
+      writeFileSync(stateFile, JSON.stringify({ activeCollectionPublication: publication }));
+      const capture = join(home, 'prompt.txt');
+      codex(`fs.writeFileSync(${JSON.stringify(capture)}, fs.readFileSync(0,'utf8')); process.exitCode=0;`);
+      const { code, entry } = await run({ NOWCODER_COLLECTION_STATE_FILE: stateFile, NOWCODER_COLLECTION_RETRY_MS: '0,0',
+        ...(fault === 'hint-off' ? { NOWCODER_COLLECTION_CHECKPOINT_HINT: 'off' } : {}) });
+      if (fault !== 'ok') {
+        expect(code).toBe(1);
+        expect(entry).toMatchObject({ outcome: 'failed', tokens: 0, retryable: false, attempt: 0 });
+        expect(existsSync(capture)).toBe(false);
+        expect(existsSync(join(root, 'collection.lock'))).toBe(false);
+        return;
+      }
+      expect(code).toBe(0);
+      const prompt = readFileSync(capture, 'utf8');
+      expect(prompt).toContain('"mode":"resume_frozen_content_review_incomplete"');
+      expect(prompt).toContain('"contentDecision":"not_approved"');
+      expect(prompt).toContain('"prNumber":290');
+      expect(prompt).toContain('全历史热度去重重投影');
+      expect(prompt).not.toContain('sensitive fixture');
+      expect(prompt).not.toContain('sensitive-parsed-receipt');
+    });
+
   it('does not spawn a worker if the required collection prompt disappears', async () => {
     rmSync(join(root, 'collection.prompt.md'));
     codex('process.exit(0);');

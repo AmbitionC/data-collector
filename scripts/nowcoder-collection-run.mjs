@@ -40,7 +40,7 @@ const checkRecovery = () => new Promise(resolve => execFile(process.execPath, [c
 }));
 
 // A compact, read-only hint avoids reloading multi-megabyte private history just
-// to locate the next safe stage. This is never a release or collection gate.
+// to locate the next safe stage. Known saved-stage integrity is a startup gate, not release approval.
 const stateFile = process.env.NOWCODER_COLLECTION_STATE_FILE
   ?? join(homedir(), '.data-collector/reports/nowcoder-daily-content/state.private.json');
 const scalar = value => typeof value === 'boolean' || (Number.isSafeInteger(value) && value >= 0)
@@ -64,7 +64,8 @@ const evidenceHint = (ref, evidenceRoot) => {
   } catch { return { status: 'unavailable', sha256: expected }; }
 };
 const resumeEvidenceHint = publication => {
-  if (publication?.stage !== 'draft_weights_pending') return undefined;
+  const frozen = publication?.stage === 'frozen_content_review_incomplete';
+  if (publication?.stage !== 'draft_weights_pending' && !frozen) return undefined;
   let evidenceRoot;
   try { evidenceRoot = dirname(realpathSync(stateFile)); } catch {
     return { mode: 'checkpoint_mismatch_inspect_only', problem: 'state_path_unavailable' };
@@ -84,7 +85,7 @@ const resumeEvidenceHint = publication => {
     sourceReviews,
     rejectedReviews,
   };
-  const flags = publication.status === 'draft_prepared_unpublished'
+  const flags = publication.status === (frozen ? 'draft_pr_frozen_unpublished' : 'draft_prepared_unpublished')
     && publication.publishedOrCounted === false && publication.roundClosed === true
     && publication.resumeNextRound === true && publication.requiresUser === false
     && Array.isArray(original) && original.length > 0 && original.length === sourceReviews.length
@@ -92,15 +93,88 @@ const resumeEvidenceHint = publication => {
     && original.length + rejected.length <= 3;
   const checks = [evidence.draft, evidence.processingManifest, evidence.safeCheckpoint,
     ...sourceReviews.map(x => x.sourceReview), ...rejectedReviews.map(x => x.sourceReview)];
-  return { mode: flags && checks.every(x => x.status === 'verified')
-    ? 'resume_draft_weights_pending' : 'checkpoint_mismatch_inspect_only', evidence,
-    ...(!flags ? { problem: 'checkpoint_flags_inconsistent' } : {}) };
+  const details = {};
+  let frozenConsistent = true;
+  if (frozen) {
+    const refs = {
+      freeze: publication.freeze, finalQuestionLedger: publication.finalQuestionLedger,
+      actualSkillExecutionTrace: publication.actualSkillExecutionTrace, ci: publication.ci?.evidence,
+      contentReview: publication.finalReviews?.content, technicalReview: publication.finalReviews?.technical,
+    };
+    for (const [name, ref] of Object.entries(refs)) {
+      evidence[name] = evidenceHint(ref, evidenceRoot);
+      checks.push(evidence[name]);
+    }
+    Object.assign(details, select(publication, ['baseCommit', 'candidateCommit', 'publicationDigest', 'prNumber']),
+      { contentDecision: scalar(publication.finalReviews?.content?.decision),
+        technicalDecision: scalar(publication.finalReviews?.technical?.decision),
+        ciRunId: scalar(publication.ci?.runId) });
+    // Verify cross-receipt identity, not approval. The bounded local technical review
+    // remains bounded; the incomplete content review must never be treated as approval.
+    const readVerified = name => {
+      const hint = evidence[name];
+      if (hint?.status !== 'verified') return undefined;
+      try {
+        const raw = readFileSync(join(evidenceRoot, hint.relativePath));
+        if (raw.length > 2 * 1024 * 1024 || createHash('sha256').update(raw).digest('hex') !== hint.sha256) return undefined;
+        return JSON.parse(raw);
+      } catch { return undefined; }
+    };
+    if (checks.every(x => x.status === 'verified')) {
+      const closeout = readVerified('safeCheckpoint'), freeze = readVerified('freeze'),
+        ci = readVerified('ci'), content = readVerified('contentReview'), technical = readVerified('technicalReview');
+      const sameRef = (left, right) => left?.path === right?.path && left?.sha256 === right?.sha256 && typeof right?.sha256 === 'string';
+      const head = publication.candidateCommit, digest = publication.publicationDigest, base = publication.baseCommit;
+      const ciRunId = publication.ci?.runId, contentIncomplete = 'NOT_APPROVED_INCOMPLETE_WRAP_UP';
+      frozenConsistent = typeof head === 'string' && /^[a-f0-9]{40}$/.test(head)
+        && typeof base === 'string' && /^[a-f0-9]{40}$/.test(base)
+        && head !== base && typeof digest === 'string' && /^[a-f0-9]{64}$/.test(digest) && Number.isSafeInteger(publication.prNumber) && publication.prNumber > 0
+        && Number.isSafeInteger(ciRunId) && ciRunId > 0
+        && publication.ownerIntentSubmitted !== true && publication.prDraft !== false
+        && closeout?.stage === publication.stage && closeout.status === 'round_closed_wrap_up_unpublished'
+        && closeout.requiresUser !== true && closeout.resumeNextRound !== false && closeout.roundClosed !== false
+        && closeout.publishedOrCounted === false && closeout.ownerIntentSubmitted === false && closeout.prDraft === true
+        && closeout.candidateCommit === head && closeout.baseCommit === base && closeout.publicationDigest === digest
+        && closeout.prNumber === publication.prNumber && closeout.prCiRunId === publication.ci?.runId
+        && closeout.prCiConclusion === 'success' && publication.ci?.conclusion === 'success'
+        && ci?.id === publication.ci?.runId && ci?.head_sha === head && ci?.conclusion === 'success' && ci?.status === 'completed'
+        && sameRef(closeout.freeze, refs.freeze) && sameRef(closeout.questionLedger, refs.finalQuestionLedger)
+        && sameRef(closeout.processingFinal, refs.actualSkillExecutionTrace)
+        && Array.isArray(original) && original.length === 1 && typeof original[0]?.runId === 'string'
+        && original[0].runId.length > 0 && closeout.originalRunId === original[0].runId
+        && sameRef(closeout.sourceReview, original[0].sourceReview)
+        && sameRef(closeout.finalReviews?.content, refs.contentReview) && sameRef(closeout.finalReviews?.technical, refs.technicalReview)
+        && closeout.finalReviews?.content?.decision === 'not_approved'
+        && closeout.finalReviews.content.status === contentIncomplete
+        && publication.finalReviews?.content?.status === contentIncomplete
+        && closeout.finalReviews?.technical?.decision === 'PASS_BOUNDED_LOCAL_SINGLE_OWNER_GATE'
+        && sameRef(freeze?.questionLedger, refs.finalQuestionLedger)
+        && freeze?.reviewedHeadSha === head && freeze?.baseCommit === base && freeze?.publicationDigest === digest
+        && content?.reviewedHeadSha === head && content?.publicationDigest === digest && content?.decision === 'not_approved'
+        && content.status === contentIncomplete && details.contentDecision === 'not_approved' && technical?.candidateCommit === head
+        && technical?.publicationDigest === digest && technical?.decision === 'PASS_BOUNDED_LOCAL_SINGLE_OWNER_GATE'
+        && details.technicalDecision === technical?.decision;
+    }
+  }
+  const ok = flags && frozenConsistent && checks.every(x => x.status === 'verified');
+  return { mode: ok
+    ? (frozen ? 'resume_frozen_content_review_incomplete' : 'resume_draft_weights_pending')
+    : 'checkpoint_mismatch_inspect_only', evidence, ...(ok ? details : {}),
+    ...(!flags ? { problem: 'checkpoint_flags_inconsistent' } : !frozenConsistent ? { problem: 'frozen_receipt_identity_inconsistent' } : {}) };
 };
 const checkpointHint = () => {
   try {
     const state = JSON.parse(readFileSync(stateFile, 'utf8'));
     if (!state || typeof state !== 'object' || Array.isArray(state)) return { available: false };
     const publication = state.activeCollectionPublication;
+    let resume;
+    try { resume = resumeEvidenceHint(publication); } catch {
+      // An identified saved stage with malformed evidence must not fall back to
+      // the generic discovery prompt. Unknown/missing state retains old behavior.
+      if (['draft_weights_pending', 'frozen_content_review_incomplete'].includes(publication?.stage)) {
+        resume = { mode: 'checkpoint_mismatch_inspect_only', problem: 'checkpoint_evidence_unreadable' };
+      }
+    }
     const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Shanghai' });
     return {
       available: true, today,
@@ -109,7 +183,7 @@ const checkpointHint = () => {
           'publishedOrCounted', 'roundClosed', 'requiresUser', 'automaticResume']),
         ...(Array.isArray(publication?.originalRuns) ? { originalRunCount: publication.originalRuns.length } : {}),
       },
-      resume: resumeEvidenceHint(publication),
+      resume,
       projection: select(state.collectorIdentityProjection, ['refreshRequired', 'currentDefaultCommit', 'activeLoadedCommit']),
       activeBatch: select(state.activeBatch, ['status', 'stage', 'runId', 'idempotencyKey', 'sessionId', 'batchId']),
       todayCounts: select(state.days?.[today], ['target', 'interviewsPublished', 'databaseVerified',
@@ -123,6 +197,8 @@ const checkpointBlockReason = hint => {
   if (resume?.mode !== 'checkpoint_mismatch_inspect_only') return undefined;
   const e = resume.evidence ?? {};
   const refs = [['draft', e.draft], ['processingManifest', e.processingManifest], ['safeCheckpoint', e.safeCheckpoint],
+    ...['freeze', 'finalQuestionLedger', 'actualSkillExecutionTrace', 'ci', 'contentReview', 'technicalReview']
+      .filter(name => Object.hasOwn(e, name)).map(name => [name, e[name]]),
     ...(e.sourceReviews ?? []).map((r, i) => [`sourceReviews[${i}]`, r.sourceReview]),
     ...(e.rejectedReviews ?? []).map((r, i) => [`rejectedReviews[${i}]`, r.sourceReview])];
   const failures = refs.filter(([, ref]) => ref?.status !== 'verified')
@@ -142,6 +218,7 @@ const makePrompt = () => {
   return { prompt: `${base}\n\n<current_checkpoint_readonly>\n${hint}\n</current_checkpoint_readonly>\n上述仅是本次启动时的只读阶段提示，不是授权或审核证据。先核实权威状态、原run/PR、凭证哈希、当前实际加载pin和账户保护，再续接最早未完成阶段。已终验批次只做必要库存刷新，不重复加工/发布；不可跳过任何既有门禁，不另开并行写入。缺失或矛盾时仅取必要原始字段诊断。避免整份输出私账，逐阶段重新核对用量和状态。
 【与原有质量和预算规则同时适用的阶段纪律】
 - 若 checkpoint 的 resume.mode 为 resume_draft_weights_pending，优先按原run、原草稿与处理manifest、原closeout和来源审查SHA续接权重/双向关联/目录树/逐题ledger及实际Skill执行回执；再冻结精确最终输入，独立最终内容和技术审查，按原PR、CI、同步、PDF和逐篇回读验收。不得新建 preview、native run 或重审未变的终态来源来填数量。如果标记 checkpoint_mismatch_inspect_only，先核实不一致的证据，不能把提示当成通过，更不能另找来源绕过。
+- 若 resume.mode 为 resume_frozen_content_review_incomplete，按原冻结候选提交/摘要/PR、终态逐题ledger、Skill回执、CI和独立审核凭证续接。不要重建原稿、重复已核验的权重/绑定/Skill或重复采集。先核对实际远端head和base、冻结输入及凭证一致，独立内容审核以已核验内容审核及closeout记录的全部剩余事项为准（当前批次包括全历史热度去重重投影、受影响兄弟稳定排序），保留本次真实覆盖、必要补审及独立最终明确批准，既有 not_approved 不得当成通过。原有技术局部审核只在完全同SHA/范围且符合现行门禁时作其范围内证据，不是发布批准；若内容需修正则重新冻结并按现有规则复审。原冻结稿与权重经独立复核确实无需修正时，正式权重验证须为no-op；若发现实际问题，应修正、重新计算权重/绑定、冻结并复审。独立最终审查、原PR/CI、私有门禁、owner授权、同步/PDF/DB/逐篇回读及其他必需门禁无一减免。未过门禁不得合并、计数或发布；若证据或远端PR漂移，停止推进，诊断原批及凭证，不另开新来源。
 - 来源审查终态即关闭对应 worker（确认其已写真实receipt并返回，使用现有代理生命周期操作）；不把已完成审查者的长历史用于另一阶段，不为凑数量追问已拒来源。新阶段确需独立人审时，在输入齐备、冻结SHA明确且使用量允许后新建独立短上下文审查者，仅传必要范围、证据路径、SHA和具体待审问题；工具支持时不继承无关历史。源审与最终内容/技术审核职责仍独立，不能由准备者自行批准。
 - 默认每次工具输出不超过4000字：用脚本投影具体字段、计数、哈希和短错误；先列文件，必要时按指定段落读。不要反复 cat 全部 state、历史、完整目录、原始搜索/研究JSON或CI日志；逐篇完整源文与必要图像、技术材料仍须实际查看，可分段、明确覆盖，禁止省略。相同需要审查的图片用冻结路径/哈希定位，仅为审查必要时展示；不得因此取消独立核查。
 - 每开阶段/子代理/后续指令前读取 usage，wrapUp=true 时不得开新阶段、预览、代理或额外研究，只让已运行任务停在可证安全边界和写交接；只做停止/收尾沟通。cachedTokens等仅供定位开销，原softLimit/hardLimit继续按全部输入（含缓存）+输出，不能减去缓存或调整上限。所有保护、题目证据、发布权与用户约束保持不变。` };
