@@ -6,6 +6,7 @@ import {
   NOWCODER_DIRECTED_REJECTION_MESSAGES,
   NOWCODER_DIRECTED_SELECTION_ATTENTION_MESSAGES,
   nowcoderDirectedStartRequestSchema,
+  nowcoderDirectedCandidateExclusionSchema,
   nowcoderDirectedAttentionReasonSchema,
   nowcoderDirectedBuildEvidenceSchema,
   nowcoderDirectedRunAttemptSchema,
@@ -40,9 +41,16 @@ interface StoredSession {
   target: number;
 }
 
+const privateCandidateExclusionSchema = nowcoderDirectedCandidateExclusionSchema.extend({
+  canonicalUrl: z.string(),
+  candidateFingerprint: z.string().regex(/^[a-f0-9]{64}$/u),
+}).strict();
+type PrivateCandidateExclusion = z.infer<typeof privateCandidateExclusionSchema>;
+
 interface PrivateNowcoderDirectedRun {
   run: StoredNowcoderDirectedRun;
   frozenCandidates: NowcoderSearchCandidate[];
+  excludedCandidates?: PrivateCandidateExclusion[];
   candidateCursor: number;
   currentRoundJobIds: string[];
   deliveryAuthorized: true;
@@ -184,6 +192,33 @@ function isObject(value: unknown): value is Record<string, unknown> {
 
 function sameCandidateSequence(left: readonly NowcoderSearchCandidate[], right: readonly NowcoderSearchCandidate[]): boolean {
   return left.length === right.length && left.every((candidate, index) => JSON.stringify(candidate) === JSON.stringify(right[index]));
+}
+
+/** The original frozen search session is never modified. A caller may explicitly
+ * omit only its own known sources, not introduce a new source or lower target.
+ * Reason is caller-supplied scope evidence, not an independent quality verdict. */
+function buildCandidateScope(session: StoredSession, request: Pick<NowcoderDirectedStartRequest, 'selectedCandidateIds' | 'excludedCandidates'>) {
+  const candidates = session.session.candidates;
+  const byId = new Map(candidates.map(candidate => [candidate.id, candidate]));
+  const selected = new Set(request.selectedCandidateIds);
+  const excluded = request.excludedCandidates;
+  const excludedIds = new Set(excluded?.map(item => item.candidateId));
+  if (selected.size !== request.selectedCandidateIds.length
+    || [...selected].some(id => !byId.has(id))
+    || (excluded && (excludedIds.size !== excluded.length
+      || [...excludedIds].some(id => !byId.has(id) || selected.has(id))))) {
+    throw new Error('所选候选不属于搜索会话');
+  }
+  const frozenCandidates = [
+    ...request.selectedCandidateIds.map(id => byId.get(id)!),
+    ...candidates.filter(candidate => !selected.has(candidate.id) && !excludedIds.has(candidate.id)),
+  ];
+  if (excluded && frozenCandidates.length < session.target) throw new Error('显式排除后候选不足目标');
+  const excludedCandidates = excluded?.map(item => {
+    const candidate = byId.get(item.candidateId)!;
+    return { ...item, canonicalUrl: candidate.canonicalUrl, candidateFingerprint: sha256(candidate) };
+  });
+  return { frozenCandidates, excludedCandidates };
 }
 
 function isUnique(values: readonly string[]): boolean {
@@ -668,6 +703,9 @@ function parseEnvelope(value: unknown, now: string, convergeHistory = false): {
     const parsed = {
       run: run.data,
       frozenCandidates,
+      ...(Object.prototype.hasOwnProperty.call(item, 'excludedCandidates')
+        ? { excludedCandidates: z.array(privateCandidateExclusionSchema).min(1).max(24).parse(item.excludedCandidates) }
+        : {}),
       candidateCursor: item.candidateCursor,
       currentRoundJobIds: item.currentRoundJobIds as string[],
       deliveryAuthorized: true as const,
@@ -686,13 +724,15 @@ function parseEnvelope(value: unknown, now: string, convergeHistory = false): {
       converged = true;
     }
     const source = sessionsById.get(parsed.run.spec.searchSessionId);
-    if (!source
+    const scope = source ? buildCandidateScope(source, { selectedCandidateIds: [], excludedCandidates: parsed.excludedCandidates?.map(({ candidateId, reason }) => ({ candidateId, reason })) }) : undefined;
+    if (!source || !scope
+      || JSON.stringify(parsed.excludedCandidates) !== JSON.stringify(scope.excludedCandidates)
       || parsed.run.spec.queryHash !== source.session.queryHash
       || JSON.stringify(parsed.run.spec.queries) !== JSON.stringify(source.session.queries)
       || parsed.run.spec.target !== source.target
       || !sameCandidateSequence(
         [...parsed.frozenCandidates].sort((left, right) => left.id.localeCompare(right.id)),
-        [...source.session.candidates].sort((left, right) => left.id.localeCompare(right.id)),
+        [...scope.frozenCandidates].sort((left, right) => left.id.localeCompare(right.id)),
       )) throw new Error('定向牛客状态文件格式无效');
     return parsed;
   });
@@ -724,14 +764,10 @@ function parseEnvelope(value: unknown, now: string, convergeHistory = false): {
       || JSON.stringify(run.run.idempotencyLineage) !== JSON.stringify([key])
       || mappedRunIds.has(run.run.id)) throw new Error('定向牛客状态文件格式无效');
     const source = sessionsById.get(request.searchSessionId);
-    if (!source || request.selectedCandidateIds.some(id => !source.session.candidates.some(candidate => candidate.id === id))
-      || !isUnique(request.selectedCandidateIds)) throw new Error('定向牛客状态文件格式无效');
-    const selected = new Set(request.selectedCandidateIds);
-    const expectedFrozen = [
-      ...request.selectedCandidateIds.map(id => source.session.candidates.find(candidate => candidate.id === id) as NowcoderSearchCandidate),
-      ...source.session.candidates.filter(candidate => !selected.has(candidate.id)),
-    ];
-    if (!sameCandidateSequence(run.frozenCandidates, expectedFrozen)) throw new Error('定向牛客状态文件格式无效');
+    if (!source) throw new Error('定向牛客状态文件格式无效');
+    const expected = buildCandidateScope(source, request);
+    if (!sameCandidateSequence(run.frozenCandidates, expected.frozenCandidates)
+      || JSON.stringify(run.excludedCandidates) !== JSON.stringify(expected.excludedCandidates)) throw new Error('定向牛客状态文件格式无效');
     mappedRunIds.add(run.run.id);
   }
   for (const [key, entry] of Object.entries(retryIdempotency)) {
@@ -748,7 +784,8 @@ function parseEnvelope(value: unknown, now: string, convergeHistory = false): {
       || retryIdempotencyKey !== key || sourceIdempotencyKey === key
       || JSON.stringify(retrySpec) !== JSON.stringify(sourceSpec)
       || JSON.stringify(run.run.idempotencyLineage) !== JSON.stringify([...source.run.idempotencyLineage, key])
-      || !sameCandidateSequence(run.frozenCandidates, source.frozenCandidates) || mappedRunIds.has(run.run.id)) {
+      || !sameCandidateSequence(run.frozenCandidates, source.frozenCandidates)
+      || JSON.stringify(run.excludedCandidates) !== JSON.stringify(source.excludedCandidates) || mappedRunIds.has(run.run.id)) {
       throw new Error('定向牛客状态文件格式无效');
     }
     mappedRunIds.add(run.run.id);
@@ -968,17 +1005,10 @@ export class NowcoderDirectedStore {
       if (this.envelope.retryIdempotency[request.idempotencyKey]) throw new Error('幂等键已用于不同请求');
       const session = this.requireSession(request.searchSessionId);
       if (Date.parse(this.dependencies.now()) >= Date.parse(session.session.expiresAt)) throw new Error('搜索会话已过期');
-      const selected = new Set(request.selectedCandidateIds);
-      if (selected.size !== request.selectedCandidateIds.length || [...selected].some(id => !session.session.candidates.some(candidate => candidate.id === id))) {
-        throw new Error('所选候选不属于搜索会话');
-      }
+      const { frozenCandidates, excludedCandidates } = buildCandidateScope(session, request);
       this.assertNoActiveRun();
       const id = this.dependencies.id();
       const attempt = nowcoderDirectedRunAttemptSchema.parse(this.dependencies.attempt());
-      const frozenCandidates = [
-        ...request.selectedCandidateIds.map(candidateId => session.session.candidates.find(candidate => candidate.id === candidateId) as NowcoderSearchCandidate),
-        ...session.session.candidates.filter(candidate => !selected.has(candidate.id)),
-      ];
       const run: StoredNowcoderDirectedRun = {
         id,
         attempt,
@@ -1021,7 +1051,7 @@ export class NowcoderDirectedStore {
       };
       storedNowcoderDirectedRunSchema.parse(run);
       this.envelope.runs.push({
-        run, frozenCandidates, candidateCursor: 0, currentRoundJobIds: [],
+        run, frozenCandidates, ...(excludedCandidates ? { excludedCandidates } : {}), candidateCursor: 0, currentRoundJobIds: [],
         deliveryAuthorized: true, selectionAuditComplete: false, privateRejections: [],
         dispatchedJobIds: [], tabClearEvidence: [],
       });
@@ -1117,6 +1147,7 @@ export class NowcoderDirectedStore {
       this.envelope.runs.push({
         run,
         frozenCandidates: structuredClone(source.frozenCandidates),
+        ...(source.excludedCandidates ? { excludedCandidates: structuredClone(source.excludedCandidates) } : {}),
         candidateCursor: 0,
         currentRoundJobIds: [],
         deliveryAuthorized: true,

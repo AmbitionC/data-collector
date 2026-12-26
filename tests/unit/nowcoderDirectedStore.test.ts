@@ -285,6 +285,98 @@ describe('NowcoderDirectedStore', () => {
     await expect(store.startRun({ ...request, idempotencyKey: 'different-key' }, RUN_EVIDENCE)).rejects.toThrow('已有活跃定向运行');
   });
 
+  it('explicitly excludes only a proven original candidate, persists audit evidence and preserves it on retry', async () => {
+    const path = join(await mkdtemp(join(tmpdir(), 'nowcoder-exclusion-')), 'directed.json');
+    const store = await NowcoderDirectedStore.open(path, { now: () => NOW });
+    await session(store, 1);
+    const request = {
+      searchSessionId: 'session-1', selectedCandidateIds: ['candidate-2'], idempotencyKey: 'exclude-key',
+      deliveryAuthorized: true as const,
+      excludedCandidates: [{ candidateId: 'candidate-1', reason: 'OWN_SOURCE' as const }],
+    };
+    const run = await store.startRun(request, RUN_EVIDENCE);
+    expect(run.progress.discovered).toBe(1);
+    const envelope = JSON.parse(await readFile(path, 'utf8'));
+    expect(envelope.sessions[0].session.candidates).toEqual(candidates());
+    expect(envelope.runs[0].frozenCandidates).toEqual([candidates()[1]]);
+    expect(envelope.runs[0].excludedCandidates).toEqual([{
+      candidateId: 'candidate-1', reason: 'OWN_SOURCE',
+      canonicalUrl: candidates()[0].canonicalUrl, candidateFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/),
+    }]);
+    const reopened = await NowcoderDirectedStore.open(path, { now: () => NOW });
+    expect((await reopened.startRun(request, RUN_EVIDENCE)).id).toBe(run.id);
+    await expect(reopened.startRun({ ...request, excludedCandidates: [{ candidateId: 'candidate-1', reason: 'PRIOR_EXCLUDED_SOURCE' }] }, RUN_EVIDENCE))
+      .rejects.toThrow('幂等键已用于不同请求');
+    await reopened.markTerminalCurrent(run.id, run.attempt, 'failed');
+    const retry = await reopened.retryRun(run.id, { idempotencyKey: 'retry-key' }, RUN_EVIDENCE);
+    expect(retry.progress.discovered).toBe(1);
+    const updated = JSON.parse(await readFile(path, 'utf8'));
+    expect(updated.runs[1].excludedCandidates).toEqual(envelope.runs[0].excludedCandidates);
+    expect(updated.runs[1].frozenCandidates).toEqual(envelope.runs[0].frozenCandidates);
+    await expect(NowcoderDirectedStore.open(path, { now: () => NOW })).resolves.toBeDefined();
+    updated.runs[1].excludedCandidates[0].reason = 'PRIOR_EXCLUDED_SOURCE';
+    await writeFile(path, JSON.stringify(updated));
+    await expect(NowcoderDirectedStore.open(path, { now: () => NOW })).rejects.toThrow();
+  });
+
+  it('keeps eligible fallback candidates in a mixed session while excluding only explicit IDs', async () => {
+    const path = join(await mkdtemp(join(tmpdir(), 'nowcoder-exclusion-mixed-')), 'directed.json');
+    const store = await NowcoderDirectedStore.open(path, { now: () => NOW });
+    const original = [
+      ...candidates(),
+      { ...candidates()[1]!, id: 'candidate-3', canonicalUrl: 'https://www.nowcoder.com/feed/main/detail/three', rank: 3 },
+    ];
+    await store.createSession({
+      id: 'mixed-session', queries: ['Agent'], queryHash: 'a'.repeat(64), requestedSort: 'latest',
+      provider: 'nowcoder-json', sortVerified: true, createdAt: NOW, expiresAt: '2026-08-30T00:30:00.000Z',
+      candidates: original,
+    }, { target: 2 });
+    const run = await store.startRun({
+      searchSessionId: 'mixed-session', selectedCandidateIds: ['candidate-3'], idempotencyKey: 'mixed-key', deliveryAuthorized: true,
+      excludedCandidates: [{ candidateId: 'candidate-1', reason: 'PRIOR_EXCLUDED_SOURCE' }],
+    }, RUN_EVIDENCE);
+    const envelope = JSON.parse(await readFile(path, 'utf8'));
+    expect(run.spec.target).toBe(2);
+    expect(envelope.sessions[0].session.candidates).toEqual(original);
+    expect(envelope.runs[0].frozenCandidates).toEqual([original[2], original[1]]);
+    await expect(NowcoderDirectedStore.open(path, { now: () => NOW })).resolves.toBeDefined();
+  });
+
+  it.each([
+    ['unknown', [{ candidateId: 'unknown', reason: 'OWN_SOURCE' }], [], 1],
+    ['duplicate', [{ candidateId: 'candidate-1', reason: 'OWN_SOURCE' }, { candidateId: 'candidate-1', reason: 'PRIOR_EXCLUDED_SOURCE' }], [], 1],
+    ['overlap', [{ candidateId: 'candidate-1', reason: 'OWN_SOURCE' }], ['candidate-1'], 1],
+    ['target impossible', [{ candidateId: 'candidate-1', reason: 'OWN_SOURCE' }], [], 2],
+    ['empty explicit list', [], [], 1],
+    ['unsupported reason', [{ candidateId: 'candidate-1', reason: 'SKIP_QUALITY' }], [], 1],
+  ])('rejects invalid explicit exclusion without mutating the session: %s', async (_label, excludedCandidates, ids, target) => {
+    const path = join(await mkdtemp(join(tmpdir(), 'nowcoder-exclusion-invalid-')), 'directed.json');
+    const store = await NowcoderDirectedStore.open(path, { now: () => NOW });
+    await session(store, target as number);
+    const before = await readFile(path, 'utf8');
+    await expect(store.startRun({
+      searchSessionId: 'session-1', selectedCandidateIds: ids as string[], idempotencyKey: 'excluded',
+      deliveryAuthorized: true, excludedCandidates,
+    } as Parameters<typeof store.startRun>[0], RUN_EVIDENCE)).rejects.toThrow();
+    expect(await readFile(path, 'utf8')).toBe(before);
+  });
+
+  it.each(['remove-proof', 'replace-fingerprint', 'reintroduce-excluded'])('rejects tampered exclusion proof on reopen: %s', async mutation => {
+    const path = join(await mkdtemp(join(tmpdir(), 'nowcoder-exclusion-tamper-')), 'directed.json');
+    const store = await NowcoderDirectedStore.open(path, { now: () => NOW });
+    await session(store, 1);
+    await store.startRun({
+      searchSessionId: 'session-1', selectedCandidateIds: [], idempotencyKey: 'excluded', deliveryAuthorized: true,
+      excludedCandidates: [{ candidateId: 'candidate-1', reason: 'OWN_SOURCE' }],
+    }, RUN_EVIDENCE);
+    const envelope = JSON.parse(await readFile(path, 'utf8'));
+    if (mutation === 'remove-proof') delete envelope.runs[0].excludedCandidates;
+    if (mutation === 'replace-fingerprint') envelope.runs[0].excludedCandidates[0].candidateFingerprint = '0'.repeat(64);
+    if (mutation === 'reintroduce-excluded') envelope.runs[0].frozenCandidates.unshift(candidates()[0]);
+    await writeFile(path, JSON.stringify(envelope));
+    await expect(NowcoderDirectedStore.open(path, { now: () => NOW })).rejects.toThrow();
+  });
+
   it('returns an authoritative created flag from serialized start and retry mutations', async () => {
     const root = await mkdtemp(join(tmpdir(), 'nowcoder-directed-created-'));
     const store = await NowcoderDirectedStore.open(join(root, 'directed.json'), { now: () => NOW });
