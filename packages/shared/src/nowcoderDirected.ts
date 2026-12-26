@@ -642,9 +642,14 @@ export const nowcoderSearchPreviewResponseSchema = z.object({ session: nowcoderS
 export type NowcoderSearchPreviewRequest = z.infer<typeof nowcoderSearchPreviewRequestSchema>;
 export type NowcoderSearchPreviewResponse = z.infer<typeof nowcoderSearchPreviewResponseSchema>;
 
+export const nowcoderDirectedCandidateExclusionSchema = z.object({
+  candidateId: opaqueIdSchema,
+  reason: z.enum(['OWN_SOURCE', 'PRIOR_EXCLUDED_SOURCE']),
+}).strict();
 export const nowcoderDirectedStartRequestSchema = z.object({
   searchSessionId: opaqueIdSchema,
   selectedCandidateIds: z.array(opaqueIdSchema).max(24),
+  excludedCandidates: z.array(nowcoderDirectedCandidateExclusionSchema).min(1).max(24).optional(),
   idempotencyKey: opaqueIdSchema,
   deliveryAuthorized: z.literal(true),
 }).strict();
