@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { nowcoderPublishReceiptSchema, type NowcoderOperation } from '@data-collector/shared';
 import { HttpError } from '../server/http.js';
-import type { NowcoderOperationsStore } from './store.js';
+import { operationAnchorText,operationSourceConflict,type NowcoderOperationsStore } from './store.js';
 import type { NowcoderOperationsActivity } from './activity.js';
 import { WorkflowStore, workflowRequestSchema, type WorkflowRun, type WorkflowItem, type WorkflowRequest } from './workflowStore.js';
 export { workflowRequestSchema } from './workflowStore.js';
@@ -137,8 +137,9 @@ export class NowcoderOperationsWorkflow {
       if (entry.revision !== draft.revision || entry.contextHash !== draft.contextHash) throw new Error('草稿修订或正文已变化');
       if (!entry.conversation || !draft.conversationHash || entry.conversation.hash !== draft.conversationHash) throw new Error('草稿评论绑定已变化或缺失');
       if (Date.now() - Date.parse(entry.conversation.snapshot.readAt) > 30 * 60_000) throw new Error('评论上下文超过30分钟');
-      if (!normalize(`${entry.title}\n${entry.body}`).includes(normalize(draft.drafts.anchor))) throw new Error('原文锚点不在冻结正文中');
-      if (normalize(entry.title) !== normalize(entry.conversation.snapshot.post.title) || normalize(entry.body) !== normalize(entry.conversation.snapshot.post.body)) throw new Error('当前正文与冻结来源冲突，请暂停核对或跳过；重采不会自动覆盖冻结记录');
+      if (entry.titleKind==='absent' || entry.conversation.snapshot.post.titleKind==='absent') throw new Error('无独立标题动态仅允许审阅，未启动发送');
+      if (!normalize(operationAnchorText(entry)).includes(normalize(draft.drafts.anchor))) throw new Error('原文锚点不在冻结正文中');
+      if (operationSourceConflict(entry,entry.conversation.snapshot.post)) throw new Error('当前正文与冻结来源冲突，请暂停核对或跳过；重采不会自动覆盖冻结记录');
       if (entry.publicationAttempts?.some(a => a.key === key || a.state !== 'rejected') || (entry.publicationAttempts?.length ?? 0) >= 20) throw new Error('来源已有发送记录，请只读核验，禁止重发');
     }
   }
