@@ -137,6 +137,24 @@ describe('nowcoder collection runner', () => {
     expect(prompts[1].length).toBeLessThan(3000);
   });
 
+  it.each(['valid','draft-byte','source-ref','flag','extra-file-ref','closeout-id'])('recognizes the actual ready-for-freeze checkpoint with exact bytes (%s)', async mode => {
+    const stateFile=join(home,'state.json'), e=join(home,'evidence'), w=join(e,'resource-worktree');mkdirSync(w,{recursive:true});
+    const ref=(name:string, value:unknown, raw=false)=>{const path=join(e,name), bytes=raw?String(value):JSON.stringify(value);writeFileSync(path,bytes);return {path,sha256:createHash('sha256').update(bytes).digest('hex')};};
+    const draft=ref('resource-worktree/draft.md','synthetic ready article',true), extra=ref('resource-worktree/weights.json','synthetic weights',true);
+    const runId='run-1',sourceId='source-1',articleKey='source-article',base='a'.repeat(40);
+    const sourceReview=ref('source.json',{runId,sourceId,decision:'eligible_with_source_limits',publicationApproval:false,publicRepositoryModified:false});
+    const nativeTerminal=ref('terminal.json',{id:runId,status:'completed',accepted:1,delivered:1,terminalOwnedTabs:0});
+    const processingManifest=ref('processing.json',{status:'done'}), finalQuestionLedger=ref('ledger.json',{questions:3}),historyPrepared=ref('history.json',{history:'private'}),weightPreparation=ref('weights.json',{complete:true});
+    const validation={tree:ref('tree.log','pass',true),treeErrors:0,fullTests:ref('test.log','pass',true),fullTestsSummary:{tests:1,pass:1,fail:0},diffCheckPassed:true};
+    const closeout=ref('closeout.json',{schemaVersion:1,kind:'round-safe-closeout',status:'draft_ready_for_freeze_not_reviewed',runId:mode==='closeout-id'?'other':runId,sourceId,articleKey,baseCommit:base,currentHeadIsBase:true,candidateCommit:null,pullRequest:null,masterRecheckedAtBoundary:base,worktree:w,branch:'content/fixture',draftFiles:[{path:'draft.md',sha256:draft.sha256},{path:mode==='extra-file-ref'?'../weights.json':'weights.json',sha256:extra.sha256}],nativeTerminal,sourceReview,workingHistory:historyPrepared,questionLedger:finalQuestionLedger,knowledgeProcessing:processingManifest,weightPreparation,validation,counts:{nativeRuns:1,publications:0,nativeCompleted:1,sourceApproved:1,questions:3,bound:1,pending:2},publishedOrCounted:false,requiresUser:false});
+    writeFileSync(stateFile,JSON.stringify({activeCollectionPublication:{status:'draft_ready_for_freeze_not_reviewed',stage:'draft_ready_for_freeze',worktree:w,branch:'content/fixture',baseCommit:base,originalRuns:[{runId,sourceId,articleKeyCandidate:articleKey,sourceReview,publishedOrCounted:false}],publishedOrCounted:false,roundClosed:true,requiresUser:false,automaticResume:mode!=='flag',safeCheckpoint:'only prose, not evidence',draft,processingManifest,finalQuestionLedger,historyPrepared,closeout,resume:{mode:'resume_draft_weights_pending',weightsAlreadyPrepared:true,finalSkillBindingsComplete:true,doNotRecollect:true,doNotRepeatUnchangedSourceReview:true}}}));
+    if(mode==='draft-byte')writeFileSync(extra.path,'tampered');if(mode==='source-ref')writeFileSync(sourceReview.path,'tampered');
+    const capture=join(home,'prompt.txt');codex(`fs.writeFileSync(${JSON.stringify(capture)},fs.readFileSync(0,'utf8'));process.exitCode=0;`);
+    const {code,entry}=await run({NOWCODER_COLLECTION_STATE_FILE:stateFile,NOWCODER_COLLECTION_RETRY_MS:'0,0',NOWCODER_COLLECTION_CHECKPOINT_HINT:'off'});
+    if(mode!=='valid'){expect(code).toBe(1);expect(entry).toMatchObject({outcome:'failed',tokens:0,attempt:0,retryable:false});expect(existsSync(capture)).toBe(false);expect(existsSync(join(root,'collection.lock'))).toBe(false);return;}
+    expect(code, JSON.stringify(entry)).toBe(0);const prompt=readFileSync(capture,'utf8');expect(prompt).toContain('"mode":"resume_draft_ready_for_freeze"');expect(prompt).toContain('"draftFilesVerified":2');expect(prompt).not.toContain('synthetic ready article');expect(prompt).not.toContain('synthetic weights');
+  });
+
   it.each([[false, false], [true, false], [true, true]])('resumes a saved draft or blocks on SHA mismatch (tampered=%s, hint disabled=%s)', async (tampered, hintDisabled) => {
     const stateFile = join(home, 'state.json');
     const e = join(home, 'evidence');
