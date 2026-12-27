@@ -5,7 +5,7 @@ import { runNowcoderOperationPage, readNowcoderOperationProgress } from '../../p
 const url = 'https://www.nowcoder.com/discuss/123456';
 const comment = (id: number, text: string, author = false) => `<div class="comment-box"><div class="comment-content-box">${text}</div><section><div class="comment-action-box"><span class="comment-action-item">点赞</span></div></section><a class="comment-publish-time" href="/discuss/comment/${id}">今天</a>${author ? '<span class="sub-box">楼主</span>' : ''}</div>`;
 const fixture = () => {
-  document.body.innerHTML = `<h1>求 Agent 学习方向</h1><div class="feed-content-text">学过 LangGraph，想做一个能用的项目</div><div class="feed-img"><img src="https://uploadfiles.nowcoder.com/resume.png"></div><div class="comment-title">全部评论 2</div>${comment(100, '先做点东西')}<div class="composer"><div contenteditable="true" id="nc-e-textarea-1"></div><div class="comment-editor-actions"><label><input type="checkbox">同时转发到我的动态</label><button>评论</button></div></div>`;
+  document.body.innerHTML = `<article><h1>求 Agent 学习方向</h1><div class="feed-content-text">学过 LangGraph，想做一个能用的项目</div><div class="feed-img"><img src="https://uploadfiles.nowcoder.com/resume.png"></div></article><div class="comment-title">全部评论 2</div>${comment(100, '先做点东西')}<div class="composer"><div contenteditable="true" id="nc-e-textarea-1"></div><div class="comment-editor-actions"><label><input type="checkbox">同时转发到我的动态</label><button>评论</button></div></div>`;
   const nested = document.createElement('div');
   nested.className = 'subcomment-box';
   nested.innerHTML = '<div class="comment-content-box">做过文档问答了</div><span class="author-tag">楼主</span><a class="comment-publish-time" href="/discuss/comment/101">今天</a><span class="comment-action-item">12</span>';
@@ -355,6 +355,48 @@ describe('Nowcoder plugin page operations', () => {
     button.addEventListener('click', () => { document.body.insertAdjacentHTML('beforeend', comment(102, model)); editor.textContent = ''; });
     expect(await runNowcoderOperationPage({ kind: 'publish', url, text: reply, expected })).toMatchObject({ kind: 'published', receipt: { text: reply } });
     expect(document.execCommand).not.toHaveBeenCalled();
+  });
+
+  it('ignores a separate recommendation placeholder before a main post with no gallery', async () => {
+    vi.useFakeTimers();
+    document.querySelector('.feed-img')!.remove();
+    document.body.insertAdjacentHTML('afterbegin', '<aside><div class="feed-img"><div class="el-image"></div></div></aside>');
+    const value = await snapshot();
+    expect(value.post.images).toEqual([]);
+    expect(value.coverage.limitations.join(' ')).not.toMatch(/配图.*加载/u);
+  });
+
+  it('reads the real main-gallery references, never those in separate recommendations', async () => {
+    vi.useFakeTimers();
+    document.body.insertAdjacentHTML('afterbegin', '<aside><div class="feed-img"><img src="https://uploadfiles.nowcoder.com/recommendation.png"></div></aside>');
+    const value = await snapshot();
+    expect(value.post.images).toEqual(['https://uploadfiles.nowcoder.com/resume.png']);
+    expect(value.coverage.limitations.join(' ')).not.toMatch(/配图.*加载/u);
+  });
+
+  it('retains a sibling gallery nested in a wrapper under the main post parent', async () => {
+    vi.useFakeTimers();
+    document.querySelector('article')!.outerHTML = '<div class="main-post"><h1>求 Agent 学习方向</h1><div class="feed-content-text">学过 LangGraph，想做一个能用的项目</div><div><div class="feed-img"><img src="https://uploadfiles.nowcoder.com/resume.png"></div></div></div>';
+    const value = await snapshot();
+    expect(value.post.images).toEqual(['https://uploadfiles.nowcoder.com/resume.png']);
+  });
+
+  it('keeps unknown image ownership on hold when the only inferred region is the whole page', async () => {
+    vi.useFakeTimers();
+    const article = document.querySelector('article')!;
+    article.replaceWith(...article.childNodes);
+    const value = await snapshot();
+    expect(value.post.images).toEqual([]);
+    expect(value.coverage.limitations.join(' ')).toMatch(/配图.*加载/u);
+  });
+
+  it('keeps a partially unresolved real main gallery on hold even if another image has a reference', async () => {
+    vi.useFakeTimers();
+    document.querySelector('.feed-img')!.insertAdjacentHTML('beforeend', '<div class="el-image"><div class="el-image__placeholder"></div></div>');
+    document.body.insertAdjacentHTML('afterbegin', '<aside><div class="feed-img"><img src="https://uploadfiles.nowcoder.com/recommendation.png"></div></aside>');
+    const value = await snapshot();
+    expect(value.post.images).toEqual(['https://uploadfiles.nowcoder.com/resume.png']);
+    expect(value.coverage.limitations.join(' ')).toMatch(/配图.*加载/u);
   });
 
   it('waits for lazy gallery references and explicitly reports unresolved images', async () => {

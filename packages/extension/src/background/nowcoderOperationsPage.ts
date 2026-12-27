@@ -151,19 +151,34 @@ export async function runNowcoderOperationPage(input: NowcoderOperationAction | 
     if (!body || !title || !text(body)) return attention('POST_NOT_READY', '正文仍未就绪');
     if (text(body).length > 24_000 || title.length > 500) return attention('CONTEXT_LIMIT', '原帖超过有界读取范围，未截断冒充全文');
     let total = readTotal();
-    const gallery = document.querySelector('.feed-img,.feed-content-imgs');
-    const galleryHasSlots = Boolean(gallery?.querySelector('.el-image,img'));
-    if (gallery && galleryHasSlots && !images(gallery, 30).length) {
-      gallery.scrollIntoView?.({ block: 'center' });
+    // Match collect's main-post region, not the first gallery in the document:
+    // recommendation cards are entirely separate sources.
+    const gallerySelector = '.feed-img,[class*="feed-img"],.feed-content-imgs';
+    const mainRegion = body.closest('section, article') ?? body.parentElement;
+    const broadRegion = !mainRegion || mainRegion === document.body || mainRegion === document.documentElement || mainRegion.matches('main,[role="main"]');
+    const mainGalleryRoots = () => broadRegion ? [] : [...mainRegion?.querySelectorAll(gallerySelector) ?? []]
+      .filter(node => !node.closest('aside,.comment-list,.comment-box,.subcomment-box') && !body!.contains(node)
+        && (mainRegion?.matches('section, article') ? node.closest('section, article') === mainRegion
+          : !node.closest('section, article')))
+      .filter(node => !node.parentElement?.closest(gallerySelector));
+    const unresolvedSlots = (root: Element) => [...root.querySelectorAll('.el-image,img')]
+      .some(slot => slot.matches('img') ? ![ (slot as HTMLImageElement).currentSrc, (slot as HTMLImageElement).src,
+        slot.getAttribute('data-src'), slot.getAttribute('data-original') ].some(src => src && /^https:\/\//u.test(src))
+        : !images(slot, 30).length);
+    const imageIncomplete = () => [body!, ...mainGalleryRoots()].some(unresolvedSlots)
+      || (broadRegion && [...document.querySelectorAll(gallerySelector)].some(node => !body!.contains(node)
+        && !node.closest('aside,.comment-list,.comment-box,.subcomment-box') && Boolean(node.querySelector('.el-image,img'))));
+    if (imageIncomplete()) {
+      for (const root of [body, ...mainGalleryRoots()].filter(unresolvedSlots)) root.scrollIntoView?.({ block: 'center' });
       const deadline = Date.now() + 2000;
-      while (!images(gallery, 30).length && Date.now() < deadline) { blocked = challenge(); if (blocked) return blocked; await pause(100); }
+      while (imageIncomplete() && Date.now() < deadline) { blocked = challenge(); if (blocked) return blocked; await pause(100); }
     }
-    const post = { title: title.slice(0, 500), body: text(body).slice(0, 24_000), images: [...new Set([...images(body, 30), ...images(document.querySelector('.feed-img,.feed-content-imgs'), 30)])].slice(0, 30) };
+    const post = { title: title.slice(0, 500), body: text(body).slice(0, 24_000), images: [...new Set([...images(body, 30), ...mainGalleryRoots().flatMap(root => images(root, 30))])].slice(0, 30) };
     const comments = new Map<string, NowcoderConversationSnapshot['comments'][number]>();
     const maxPages = action.kind === 'context' ? action.maxPages : action.expected.coverage.pagesRead;
     let pagesRead = 0, hasMore = false, textIncomplete = false;
     const limitations: string[] = [];
-    if (gallery && galleryHasSlots && !images(gallery, 30).length) limitations.push('原帖配图尚未加载；需单独查看，不能据此判断没有配图');
+    if (imageIncomplete()) limitations.push('原帖配图尚未加载；需单独查看，不能据此判断没有配图');
     for (let page = 0; page < maxPages; page++) {
       if (page === 0 && (total ?? 0) > 0) {
         for (let i = 0; i < 20 && readComments().length === 0; i++) { blocked = challenge(); if (blocked) return blocked; await pause(250); }
