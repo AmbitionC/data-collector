@@ -28,6 +28,15 @@ describe('review-only queue',()=>{
      expect(slotFor(new Date(date+'T05:50:00Z'))).toBeNull();
    }
  });
+ it('accepts all three actual daily slots at the tick entry, but cannot reuse the Chrome slot for articles or before activation',async()=>{
+   const root=await mkdtemp(join(tmpdir(),'review-daily-tick-')),deps={root,candidates:[],legacy:ledger(),loadSkills:async()=>{throw Error('must not load')}};
+   for(const time of ['03:15','05:30','10:45']){
+     const slot=slotFor(new Date('2026-12-28T'+time+':00Z'));
+     expect((await runReviewTick({...deps,...slot})).state).toBe('no_eligible');
+   }
+   await expect(runReviewTick({...deps,kind:'articles',slot:'2026-12-28-chrome'})).rejects.toThrow('invalid review queue input');
+   await expect(runReviewTick({...deps,kind:'comments',slot:'2026-12-27-chrome'})).rejects.toThrow('invalid review queue input');
+ });
  it.each(['practice','question-set'])('excludes archived %s from scheduling and handoff',async kind=>{
    const root=await mkdtemp(join(tmpdir(),'review-scope-'));
    const x={...base(),kind,sourceNote:'原序',questionGroups:['原第1组：题目']};

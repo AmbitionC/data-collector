@@ -356,3 +356,14 @@ it.each(['verify', 'resume'] as const)('keeps the original key and owner through
   expect((await c.control.status()).verification).toBeNull();
   expect((await c.store.get(a.id))?.publicationAttempts).toHaveLength(1);
 });
+
+it('does not let a manual URL settle a bound uncertain comment on another route', async () => {
+  const c = await fixture(), a = await c.seed(213457);
+  await c.store.beginPublication(a.id, a.input, '12345678-1234-4234-8234-123456789020', { binding, current: () => true });
+  await c.store.finishPublication(a.id, a.input.key, { kind: 'attention', code: 'RECEIPT_NOT_OBSERVED',
+    submission: 'uncertain', message: '结果未知' });
+  const pending = (await c.store.get(a.id))!;
+  await expect(c.store.update(a.id, { revision: pending.revision, status: 'replied',
+    replyUrl: 'https://www.nowcoder.com/discuss/comment/889992' })).rejects.toMatchObject({ code: 'OPERATIONS_PUBLICATION_UNRESOLVED' });
+  expect(await c.store.get(a.id)).toEqual(pending);
+});

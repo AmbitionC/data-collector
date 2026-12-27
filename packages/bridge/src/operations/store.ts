@@ -136,8 +136,10 @@ export class NowcoderOperationsStore {
     return this.serialize(async () => {
       const entry = await this.get(id);
       if (!entry) throw new HttpError(404, 'OPERATIONS_NOT_FOUND', '运营记录不存在，请刷新列表');
-      const unresolved = entry.publicationAttempts?.some(attempt => attempt.state === 'dispatching' || attempt.state === 'uncertain');
-      const manualReceipt = patch.status === 'replied' && patch.replyUrl && !patch.drafts;
+      const pending = entry.publicationAttempts?.filter(attempt => attempt.state === 'dispatching' || attempt.state === 'uncertain') ?? [];
+      const unresolved = pending.length > 0;
+      // Legacy manual receipts cannot prove who sent an account-bound attempt.
+      const manualReceipt = patch.status === 'replied' && patch.replyUrl && !patch.drafts && !pending.some(a => a.commentAccount);
       if (unresolved && !manualReceipt) {
         throw new HttpError(409, 'OPERATIONS_PUBLICATION_UNRESOLVED', '发送中或结果不确定，请先核验评论，保留当前草稿');
       }

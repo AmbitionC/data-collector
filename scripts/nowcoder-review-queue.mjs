@@ -199,7 +199,8 @@ function validDraft(d,x){
   return result;
 }
 export async function runReviewTick({root,candidates,legacy,kind,slot,loadSkills,generate,review,refreshLegacy=async()=>legacy,now=Date.now}){
-  if(!own(roles,kind)||!/^\d{4}-\d{2}-\d{2}-(?:am|pm)$/u.test(slot)||!Array.isArray(candidates)||candidates.length>1000)reject();
+  const validSlot=/^\d{4}-\d{2}-\d{2}-(?:am|pm)$/u.test(slot) || (kind==='comments'&&/^\d{4}-\d{2}-\d{2}-chrome$/u.test(slot)&&slot.slice(0,10)>='2026-12-28');
+  if(!own(roles,kind)||!validSlot||!Array.isArray(candidates)||candidates.length>1000)reject();
   root=await realpath(root);const attemptsDir=join(root,'attempts');await mkdir(attemptsDir,{recursive:true,mode:0o700});
   if(await realpath(attemptsDir)!==attemptsDir)reject('attempt ledger directory redirected');
   const lock=join(root,'review.lock');let lockFile;
