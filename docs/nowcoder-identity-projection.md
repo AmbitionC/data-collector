@@ -52,3 +52,9 @@ prepared/B-partial只有去重身份；它们不直接变成published、A/B或qu
 审计函数`auditNowcoderIdentityProjection`返回实际identities、文章SHA、bindingVerified和带恢复说明的issues；`loadNowcoderIdentityProjection`仅接受完整通过的结果。所有公开叶子必须覆盖，别名不能遗漏。更改树、文章、rawHistory、原件或关联回执都需要重新核验；远程master变化后先刷新只读快照和commit pin，只对变化版本恢复或补做真实关联审查。
 
 本功能不安装扩展、不改用户Chrome、launchd或定时器，不自动采集/交付。完成代码验证不等于真实私有输入已可运行。
+
+## 候选索引启动故障的隔离
+
+`<library>/_catalog/fe-journey.json` 是候选索引，不是发布来源台账；原库位置和身份投影的三个 pin 保持独立。本地文件系统在打开此索引时可能停滞，启动读取最多等待 5 秒，之后 Bridge 可继续提供健康检查和无关能力。取消底层读操作是 best effort；迟到的读取结果不激活本进程的索引。
+
+健康检查 `candidateIndexAvailable:false`（`candidateIndexError:FE_JOURNEY_INDEX_UNAVAILABLE`）表示牛客/GitHub 候选相关能力不可用，而不是无候选或库存已加载。定向搜索、预览/派发/重试及固定牛客计划不得在此状态开始，既有定向和固定计划持久化状态保留，真实 active 状态仍可用于互斥。必须先恢复原索引的正常读取，再经受控重启和真实库存审计验证；不允许以空索引替代故障文件，也不将健康响应当成成功采集。

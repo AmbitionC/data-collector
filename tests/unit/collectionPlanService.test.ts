@@ -27,6 +27,7 @@ type DiscoveryCompany = 'bytedance' | 'tencent' | 'alibaba' | 'ant' | 'other';
 
 async function fixture(options: {
   connected?: boolean;
+  canCollectNowcoder?: () => boolean;
   now?: string;
   candidates?: Array<{ url: string; queryCompany: DiscoveryCompany }>;
   discoverNowcoder?: (knownUrls: ReadonlySet<string>) => Promise<Array<{
@@ -111,6 +112,7 @@ async function fixture(options: {
     jobs,
     now,
     extensionConnected: () => connected,
+    ...(options.canCollectNowcoder ? { canCollectNowcoder: options.canCollectNowcoder } : {}),
     discoverNowcoder: discover,
     dispatch: async job => {
       dispatched.push(job.id);
@@ -162,6 +164,7 @@ async function fixture(options: {
         jobs: reopenedJobs,
         now,
         extensionConnected: () => connected,
+        ...(options.canCollectNowcoder ? { canCollectNowcoder: options.canCollectNowcoder } : {}),
         discoverNowcoder: discover,
         dispatch: async job => { dispatched.push(job.id); },
         collectZsxq,
@@ -316,6 +319,35 @@ async function saveJobs(
 }
 
 describe('CollectionPlanService', () => {
+  it('never starts a due Nowcoder batch or selects saved candidates without its index, while ZSXQ remains available', async () => {
+    const context = await fixture({ canCollectNowcoder: () => false });
+    await expect(context.service.run('nowcoder-agent-market')).rejects.toThrow('FE_JOURNEY_INDEX_UNAVAILABLE');
+    await context.service.runDuePlans();
+    expect(context.store.latest('nowcoder-agent-market')).toEqual([]);
+    expect(context.discover).not.toHaveBeenCalled();
+    expect(context.dispatched).toEqual([]);
+    expect(context.service.status().plans.find(x => x.id === 'nowcoder-agent-market')?.due).toBe(false);
+    await context.service.run('zsxq-chen-teacher');
+    expect(context.planMessages.length).toBeGreaterThan(0);
+  });
+
+  it('preserves an existing running Nowcoder batch across reconnect and due-plan inspection while the index is unavailable', async () => {
+    let available = true;
+    const context = await fixture({ connected: false, canCollectNowcoder: () => available });
+    const batch = await context.service.run('nowcoder-agent-market', { nowcoderReviewOnly: true });
+    expect(batch.status).toBe('running');
+    const before = context.store.get(batch.id);
+    available = false;
+    context.setConnected(true);
+    await context.service.onExtensionConnected({ runDue: true });
+    await context.service.advanceNowcoderBatch(batch);
+    expect(context.store.get(batch.id)).toEqual(before);
+    expect(context.store.latest('nowcoder-agent-market')).toHaveLength(1);
+    expect(context.discover).not.toHaveBeenCalled();
+    expect(context.dispatched).toEqual([]);
+    expect(context.service.status().plans.find(x => x.id === 'nowcoder-agent-market')?.pending).toBe(true);
+  });
+
   it('rejects future, foreign-plan and history-mode ranges without creating a batch', async () => {
     const { service, store } = await fixture({ now: '2026-09-08T16:05:00.000Z' });
     const zsxqDateRange = { since: '2026-09-01', until: '2026-09-09' };
