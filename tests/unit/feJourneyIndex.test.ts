@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { stableContentId, type CollectedDocument } from '@data-collector/shared';
 import {
   FeJourneyCandidateIndex,
@@ -33,6 +33,51 @@ function nowcoderDocument(id: string, text: string): CollectedDocument {
 }
 
 describe('FeJourneyCandidateIndex', () => {
+  it('bounds a never-resolving startup read and aborts exactly once, ignoring a late result', async () => {
+    const root = await temporaryDirectories.create('fe-journey-index-startup-timeout-');
+    let release!: (value: string) => void;
+    let signal: AbortSignal | undefined;
+    const readCatalog = vi.fn((_path: string, abortSignal: AbortSignal) => {
+      signal = abortSignal;
+      return new Promise<string>(resolve => { release = resolve; });
+    });
+    const startup = FeJourneyCandidateIndex.open(root, { readCatalog, timeoutMs: 15 });
+    await expect(startup).rejects.toMatchObject({ code: 'FE_JOURNEY_INDEX_UNAVAILABLE' });
+    expect(signal?.aborted).toBe(true);
+    expect(readCatalog).toHaveBeenCalledTimes(1);
+    release(JSON.stringify({ version: 1, entries: [] }));
+    await expect(startup).rejects.toMatchObject({ code: 'FE_JOURNEY_INDEX_UNAVAILABLE' });
+  });
+
+  it('preserves genuine ENOENT and rejects a real non-ENOENT I/O failure', async () => {
+    const root = await temporaryDirectories.create('fe-journey-index-startup-error-');
+    await expect(FeJourneyCandidateIndex.open(root, {
+      readCatalog: async () => { throw Object.assign(new Error('absent'), { code: 'ENOENT' }); }, timeoutMs: 50,
+    })).resolves.toBeInstanceOf(FeJourneyCandidateIndex);
+    await expect(FeJourneyCandidateIndex.open(root, {
+      readCatalog: async () => { throw Object.assign(new Error('permission'), { code: 'EACCES' }); }, timeoutMs: 50,
+    })).rejects.toMatchObject({ code: 'EACCES' });
+  });
+
+  it('cleans the startup deadline on a normal read or late rejection', async () => {
+    const root = await temporaryDirectories.create('fe-journey-index-startup-clear-');
+    let signal: AbortSignal | undefined;
+    await expect(FeJourneyCandidateIndex.open(root, {
+      readCatalog: async (_path, abortSignal) => {
+        signal = abortSignal; return JSON.stringify({ version: 1, entries: [] });
+      }, timeoutMs: 10,
+    })).resolves.toBeInstanceOf(FeJourneyCandidateIndex);
+    await new Promise(resolve => setTimeout(resolve, 30));
+    expect(signal?.aborted).toBe(false);
+    let fail!: (error: Error) => void;
+    const pending = FeJourneyCandidateIndex.open(root, {
+      readCatalog: () => new Promise((_resolve, reject) => { fail = reject; }), timeoutMs: 10,
+    });
+    await expect(pending).rejects.toMatchObject({ code: 'FE_JOURNEY_INDEX_UNAVAILABLE' });
+    fail(new Error('late read rejection'));
+    await expect(pending).rejects.toMatchObject({ code: 'FE_JOURNEY_INDEX_UNAVAILABLE' });
+  });
+
   it('keeps ordinary catalog open compatible while directed preflight owns strict identity checks', async () => {
     const root = await temporaryDirectories.create('fe-journey-index-ordinary-compatible-');
     await mkdir(join(root, '_catalog'));

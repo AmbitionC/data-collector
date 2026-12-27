@@ -92,6 +92,8 @@ export interface CollectionPlanServiceDependencies {
   jobs: JobStore;
   now?: () => string;
   extensionConnected: () => boolean;
+  /** Candidate index unavailable: freeze Nowcoder collection/selection, not unrelated plans. */
+  canCollectNowcoder?: () => boolean;
   /** 当前扩展是否具备知识星球完整正文采集与审计能力。 */
   canCollectZsxq?: () => boolean;
   /** sink 正在保存当前轮结果时不得换代 attempt。 */
@@ -238,7 +240,7 @@ export class CollectionPlanService {
         const due = planDueState(id, this.now(), this.lastScheduledStartedAt(id));
         return {
           id,
-          due: due.due && (id !== 'nowcoder-agent-market' || this.dependencies.nowcoderSchedule?.settings().enabled !== false),
+          due: due.due && (id !== 'nowcoder-agent-market' || (this.dependencies.nowcoderSchedule?.settings().enabled !== false && this.dependencies.canCollectNowcoder?.() !== false)),
           pending: latest?.status === 'running' && !this.canExecute(id),
           nextRunAt: due.nextRunAt,
           ...(latest ? { latest } : {}),
@@ -263,6 +265,7 @@ export class CollectionPlanService {
       zsxqDateRange?: ZsxqDateRange;
     } = {},
   ): Promise<CollectionBatch> {
+    if (planId === 'nowcoder-agent-market' && this.dependencies.canCollectNowcoder?.() === false) throw new Error('FE_JOURNEY_INDEX_UNAVAILABLE');
     if ((options.nowcoderReviewOnly || options.nowcoderCompanies) && planId !== 'nowcoder-agent-market') throw new Error('待审核模式只适用于牛客面经计划');
     if (options.nowcoderCompanies && (!options.nowcoderReviewOnly || new Set(options.nowcoderCompanies).size !== options.nowcoderCompanies.length)) throw new Error('公司筛选需要待审核模式且不能重复');
     if (options.zsxqDateRange) {
@@ -307,6 +310,7 @@ export class CollectionPlanService {
 
   async runDuePlans(): Promise<void> {
     for (const planId of COLLECTION_PLAN_IDS) {
+      if (planId === 'nowcoder-agent-market' && this.dependencies.canCollectNowcoder?.() === false) continue;
       const schedule = planId === 'nowcoder-agent-market' ? this.dependencies.nowcoderSchedule?.settings() : undefined;
       if (schedule && (!schedule.enabled || !this.dependencies.extensionConnected())) continue;
       if (planDueState(planId, this.now(), this.lastScheduledStartedAt(planId)).due) {
@@ -333,6 +337,7 @@ export class CollectionPlanService {
       this.dependencies.store.active().filter(batch => !recent.some(item => item.id === batch.id)),
     );
     for (const persisted of persistedBatches) {
+      if (persisted.planId === 'nowcoder-agent-market' && this.dependencies.canCollectNowcoder?.() === false) continue;
       if (
         persisted.planId === 'nowcoder-agent-market'
         && persisted.status !== 'running'
@@ -644,6 +649,7 @@ export class CollectionPlanService {
 
   async onJobTerminal(job: JobRecord): Promise<void> {
     if (!job.batchId || !job.planId) return;
+    if (job.planId === 'nowcoder-agent-market' && this.dependencies.canCollectNowcoder?.() === false) return;
     const currentBatch = this.dependencies.store.get(job.batchId);
     if (currentBatch?.status !== 'running') return;
     if (job.planId === 'zsxq-chen-teacher' && !this.isCurrentJobAttempt(job)) return;
@@ -879,6 +885,7 @@ export class CollectionPlanService {
   }
 
   async advanceNowcoderBatch(batch: CollectionBatch): Promise<void> {
+    if (this.dependencies.canCollectNowcoder?.() === false) return;
     if (
       batch.selectionStatus === 'completed'
       || this.stoppingNowcoderBatches.has(batch.id)
@@ -1339,6 +1346,7 @@ export class CollectionPlanService {
 
   private canExecute(planId: CollectionPlanId): boolean {
     if (!this.dependencies.extensionConnected()) return false;
+    if (planId === 'nowcoder-agent-market' && this.dependencies.canCollectNowcoder?.() === false) return false;
     return planId !== 'zsxq-chen-teacher' || (
       this.dependencies.canCollectZsxq?.() !== false
       && this.dependencies.canStartZsxqAttempt?.() !== false

@@ -95,6 +95,7 @@ import { homedir } from 'node:os';
 import {
   FeJourneyCollector,
   FeJourneyCandidateIndex,
+  type CandidateIndexOpenOptions,
   discoverGithubProjects,
   discoverNowcoderPlanCandidates,
   discoverNowcoderUrls,
@@ -302,6 +303,8 @@ function macSystemNotify(title: string, message: string): Promise<void> {
 
 export interface StartBridgeOptions extends ConfigOverrides {
   fetch?: typeof fetch;
+  /** Bounded startup read, injectable for deterministic local fault tests. */
+  candidateIndexOpenOptions?: CandidateIndexOpenOptions;
   resolveAddresses?: ResolveAddresses;
   reveal?: (path: string) => Promise<void>;
   /**
@@ -519,10 +522,32 @@ export async function startBridge(options: StartBridgeOptions = {}): Promise<Bri
       jobIds: snapshot.currentJobIds,
     })),
   );
+  let candidateIndex: FeJourneyCandidateIndex | undefined;
+  let candidateIndexError: string | undefined;
+  try {
+    candidateIndex = await FeJourneyCandidateIndex.open(config.libraryRoot, options.candidateIndexOpenOptions);
+  } catch (error) {
+    candidateIndexError = `fe-journey 候选索引不可用：${error instanceof Error ? error.message : error}`;
+    console.warn(`[fe-journey] ${candidateIndexError}`);
+  }
+  const requireCandidateIndex = (): void => {
+    if (!candidateIndex) throw new HttpError(
+      503, 'FE_JOURNEY_INDEX_UNAVAILABLE', candidateIndexError ?? 'fe-journey 候选索引不可用',
+    );
+  };
+  const isFixedNowcoderChild = (job: Pick<JobRecord, 'batchId' | 'planId' | 'directedRunId'>): boolean => (
+    job.planId === 'nowcoder-agent-market'
+    && job.batchId !== undefined
+    && job.directedRunId === undefined
+  );
+  // Index unavailable: do not consume recovery budget or rewrite durable fixed children.
+  const protectedRecoveryJobIds = (): string[] => jobs.list()
+    .filter(job => job.directedRunId !== undefined || (!candidateIndex && isFixedNowcoderChild(job)))
+    .map(job => job.id);
   // Ordinary/fixed-plan jobs keep the existing recovery behavior. Directed jobs are recovered
   // later from the durable current-run/current-round fence so an old attempt never becomes queued.
   const startupRecovery = await jobs.recover(new Set(
-    jobs.list().filter(job => job.directedRunId !== undefined).map(job => job.id),
+    protectedRecoveryJobIds(),
   ));
   let planStore: CollectionPlanStore | undefined;
   let zsxqLedger: ZsxqDayLedgerStore | undefined;
@@ -546,14 +571,6 @@ export async function startBridge(options: StartBridgeOptions = {}): Promise<Bri
     },
     message => console.warn(`[sinks] ${message}`),
   );
-  let candidateIndex: FeJourneyCandidateIndex | undefined;
-  let candidateIndexError: string | undefined;
-  try {
-    candidateIndex = await FeJourneyCandidateIndex.open(config.libraryRoot);
-  } catch (error) {
-    candidateIndexError = `fe-journey 候选索引不可用：${error instanceof Error ? error.message : error}`;
-    console.warn(`[fe-journey] ${candidateIndexError}`);
-  }
   const reveal = options.reveal ?? defaultReveal;
 
   // 本次进程内的「任务 → 用户选定去向」覆盖表。Bridge 重启后该覆盖丢失，
@@ -687,6 +704,9 @@ export async function startBridge(options: StartBridgeOptions = {}): Promise<Bri
     return pacer;
   };
   let directedService: NowcoderDirectedService | undefined;
+  // Preserve the healthy service's existing authority; degraded startup has no service,
+  // so retain the durable store's actual active state rather than reporting false.
+  const hasActiveDirectedRun = (): boolean => directedService?.hasActiveRun() ?? directedStore?.hasActiveRun() ?? false;
   let directedSelection: NowcoderDirectedSelectionCoordinator | undefined;
   const notifyJobTerminal = async (
     job: JobRecord,
@@ -735,7 +755,7 @@ export async function startBridge(options: StartBridgeOptions = {}): Promise<Bri
     const current = commentRuntime();
     return { socket: current.socket, capabilities: current.capabilities,
       ready: !closing && !updateCheckInFlight && !restartPending && current.connected && current.matches
-        && !(directedService?.hasActiveRun() ?? false)
+        && !(hasActiveDirectedRun())
         && !(current.socket === articleSocket && (articlesActivity.busy || articleTransport.busy || outreachBusy())) };
   });
   const operationsActivity = new NowcoderOperationsActivity(operations, operationsTransport, options.fetch ?? fetch, publishingControl, async () => {
@@ -825,6 +845,10 @@ export async function startBridge(options: StartBridgeOptions = {}): Promise<Bri
    * 只在**没有扩展连着、也没有本进程 sink 写入**的时候退出。queued/dispatched/collecting
    * 都是磁盘上的 durable 状态，新进程启动会 recover；拿它们挡重启会让离线任务永久锁死升级。
    */
+  // A frozen fixed-plan parent is not an idle update window, but healthy fixed-plan
+  // update/restart semantics remain unchanged.
+  const hasUpdateBlockingRun = (): boolean => (hasActiveDirectedRun())
+    || (!candidateIndex && (planStore?.active('nowcoder-agent-market').length ?? 0) > 0);
   const maybeRestart = (): void => {
     if (closing || !restartPending) return;
     if (operationsWorkflow.busy || operationsActivity.busy || operationsTransport.busy || articlesActivity.busy || articleTransport.busy || outreachBusy()) return;
@@ -833,10 +857,10 @@ export async function startBridge(options: StartBridgeOptions = {}): Promise<Bri
     if (updateCheckInFlight) return;
     if (shouldDeferArtifactUpdate(
       artifactReaders.snapshot(),
-      directedService?.hasActiveRun() ?? false,
+      hasUpdateBlockingRun(),
     )) return;
     if (!restartIntent) {
-      const intent = artifactReaders.tryBeginUpdate(directedService?.hasActiveRun() ?? false);
+      const intent = artifactReaders.tryBeginUpdate(hasUpdateBlockingRun());
       if (!intent) return;
       intent.handoffToRestart();
       restartIntent = intent;
@@ -863,12 +887,12 @@ export async function startBridge(options: StartBridgeOptions = {}): Promise<Bri
       zsxqPersistingJobIds.size > 0
       || operationsWorkflow.busy || operationsActivity.busy || operationsTransport.busy || articlesActivity.busy || articleTransport.busy || outreachBusy()
       || hasActiveZsxqAttempt()
-      || shouldDeferArtifactUpdate(readerState, directedService?.hasActiveRun() ?? false)
+      || shouldDeferArtifactUpdate(readerState, hasUpdateBlockingRun())
     ) {
       updateCheckDeferred = true;
       return;
     }
-    const updateIntent = artifactReaders.tryBeginUpdate(directedService?.hasActiveRun() ?? false);
+    const updateIntent = artifactReaders.tryBeginUpdate(hasUpdateBlockingRun());
     if (!updateIntent) {
       updateCheckDeferred = true;
       return;
@@ -918,7 +942,7 @@ export async function startBridge(options: StartBridgeOptions = {}): Promise<Bri
         && !hasActiveZsxqAttempt()
         && !shouldDeferArtifactUpdate(
           artifactReaders.snapshot(),
-          directedService?.hasActiveRun() ?? false,
+          hasUpdateBlockingRun(),
         )
       ) void trackOperation(checkForUpdate());
     });
@@ -929,11 +953,6 @@ export async function startBridge(options: StartBridgeOptions = {}): Promise<Bri
   };
   let updateTimer: NodeJS.Timeout | undefined;
 
-  const isFixedNowcoderChild = (job: Pick<JobRecord, 'batchId' | 'planId' | 'directedRunId'>): boolean => (
-    job.planId === 'nowcoder-agent-market'
-    && job.batchId !== undefined
-    && job.directedRunId === undefined
-  );
 
   /** Persist a fixed child terminal under the same lease as sink+saved, then notify outside it. */
   const terminalizeFixedNowcoderChild = async (
@@ -993,6 +1012,8 @@ export async function startBridge(options: StartBridgeOptions = {}): Promise<Bri
       job.status !== 'queued'
       || job.materialKind === 'nowcoder-hot'
     ) return;
+    // No index: leave durable directed/fixed children frozen without reading known sources.
+    if (!candidateIndex && (job.directedRunId || isFixedNowcoderChild(job))) return;
     if (job.nowcoderReviewOnly && job.batchId && !pacingApplied) {
       try {
         const duplicate = await reviewPacer(job.batchId).run(async () => {
@@ -1258,7 +1279,7 @@ export async function startBridge(options: StartBridgeOptions = {}): Promise<Bri
         },
       })
     : undefined;
-  directedService = directedStore
+  directedService = directedStore && candidateIndex
     ? new NowcoderDirectedService({
         store: directedStore,
         jobs,
@@ -1321,6 +1342,7 @@ export async function startBridge(options: StartBridgeOptions = {}): Promise<Bri
     }
   }
   const requireDirectedHttp = () => {
+    requireCandidateIndex();
     const controller = directedSessionController;
     const store = directedStore;
     const service = directedService;
@@ -1347,7 +1369,9 @@ export async function startBridge(options: StartBridgeOptions = {}): Promise<Bri
         store: planStore,
         jobs,
         nowcoderSchedule,
+        canCollectNowcoder: () => Boolean(candidateIndex),
         companyInventory: async () => {
+          requireCandidateIndex();
           const resourceRoot = config.interviewInventoryRoot ?? router.syncTarget('nowcoder')?.root;
           if (!resourceRoot) throw new Error('请先配置面经资源仓库；库存不可核验，待审核收集未开始');
           return await readCompanyInventory(resourceRoot, config.libraryRoot, new Date().toISOString(), config.interviewHistoryPath, config.interviewInventoryCommit);
@@ -1358,6 +1382,7 @@ export async function startBridge(options: StartBridgeOptions = {}): Promise<Bri
           && !updateCheckInFlight
           && artifactReaders.snapshot().updateState === 'idle',
         discoverNowcoder: async (knownUrls, batch) => {
+          requireCandidateIndex();
           const known = await knownNowcoderSources({ ...nowcoderSourceInput, jobs: jobs.list() });
           const urls = new Set([...knownUrls, ...known.urls]);
           if (!batch?.nowcoderReviewOnly) return discoverNowcoderPlanCandidates(collectorFetcher, urls);
@@ -1644,7 +1669,7 @@ export async function startBridge(options: StartBridgeOptions = {}): Promise<Bri
       if (!extensionReady) {
         const recovered = await jobs.recover(new Set([
           ...persistingJobIds,
-          ...jobs.list().filter(job => job.directedRunId !== undefined).map(job => job.id),
+          ...protectedRecoveryJobIds(),
         ]), sameRuntimeReconnect ? 'socket-reconnect' : 'worker-loss');
         for (const terminal of recovered.terminalized) {
           publishDurableJobNotice(terminal);
@@ -1693,6 +1718,7 @@ export async function startBridge(options: StartBridgeOptions = {}): Promise<Bri
     if (parsedEnvelope.type === 'plan.started') {
       if (!collectionPlans) throw new Error(planStoreError ?? '固定采集计划不可用');
       const started = planStartedPayloadSchema.parse(parsedEnvelope.payload);
+      if (!candidateIndex && started.planId === 'nowcoder-agent-market') return;
       if (parsedEnvelope.requestId !== started.batchId) {
         throw new Error('知识星球计划接单确认与批次编号不一致');
       }
@@ -1714,6 +1740,7 @@ export async function startBridge(options: StartBridgeOptions = {}): Promise<Bri
       if (!collectionPlans) throw new Error(planStoreError ?? '固定采集计划不可用');
       const result = extensionPlanResultPayloadSchema.parse(parsedEnvelope.payload);
       const batch = planStore?.get(result.batchId);
+      if (!candidateIndex && batch?.planId === 'nowcoder-agent-market') return;
       if (batch?.planId === 'zsxq-chen-teacher') {
         const artifactBuildId = await refreshArtifactBuildId();
         if (socket !== extensionSocket) return;
@@ -1737,6 +1764,9 @@ export async function startBridge(options: StartBridgeOptions = {}): Promise<Bri
       publishDurableJobNotice(job);
       return;
     }
+    // In a degraded process, preserve durable running children and ignore late frames.
+    // Existing immutable terminal acknowledgements above remain replayable.
+    if (!candidateIndex && (job.directedRunId || isFixedNowcoderChild(job))) return;
     if (isFixedNowcoderChild(job) && (
       !collectionPlans || !collectionPlans.acceptsFixedNowcoderJob(job)
     )) {
@@ -2103,6 +2133,8 @@ export async function startBridge(options: StartBridgeOptions = {}): Promise<Bri
       const buildId = await refreshArtifactBuildId();
       return sendJson(response, 200, {
         ok: true,
+        candidateIndexAvailable: Boolean(candidateIndex),
+        ...(!candidateIndex ? { candidateIndexError: 'FE_JOURNEY_INDEX_UNAVAILABLE' } : {}),
         version: APP_VERSION,
         bridgeCapabilities: [NOWCODER_HOT_MATERIAL_CAPABILITY, NOWCODER_OPERATIONS_CAPABILITY, NOWCODER_BROWSER_OPERATIONS_CAPABILITY, NOWCODER_ARTICLE_CAPABILITY, COLLECTOR_CHANNEL_CLAIM_CAPABILITY, INVEST_OUTREACH_CAPABILITY],
         collectorChannelOccupied: extensionSocket?.readyState === WebSocket.OPEN,
@@ -2112,7 +2144,7 @@ export async function startBridge(options: StartBridgeOptions = {}): Promise<Bri
         ...(extensionReady && extensionSocket && extensionRuntime.get(extensionSocket)?.browserFamily ? { primaryBrowser: extensionRuntime.get(extensionSocket)!.browserFamily } : {}),
         trustedExtensionId: TRUSTED_EXTENSION_ID,
         extensionConnected: extensionReady && extensionSocket?.readyState === WebSocket.OPEN,
-        directedRunActive: directedService?.hasActiveRun() ?? false,
+        directedRunActive: hasActiveDirectedRun(),
         ...(extensionReady && extensionVersion ? { extensionVersion } : {}),
         ...(extensionReady && extensionBuildId ? { extensionBuildId } : {}),
         ...(extensionReady && extensionSocket ? {
@@ -2165,7 +2197,7 @@ export async function startBridge(options: StartBridgeOptions = {}): Promise<Bri
           supported: comments.capabilities.includes(NOWCODER_BROWSER_OPERATIONS_CAPABILITY),
           buildMatches: extensionMatchesArtifact() && comments.matches, updating: updateCheckInFlight || restartPending || closing,
           busy: externalOperations > 0 || operationsWorkflow.busy || operationsActivity.busy || operationsTransport.busy
-            || articlesActivity.busy || articleTransport.busy || (directedService?.hasActiveRun() ?? false)
+            || articlesActivity.busy || articleTransport.busy || (hasActiveDirectedRun())
             || (planStore?.active().length ?? 0) > 0 || jobs.list().some(job => ['queued', 'dispatched', 'collecting'].includes(job.status)),
         } }));
       } catch (error) {
@@ -2178,7 +2210,7 @@ export async function startBridge(options: StartBridgeOptions = {}): Promise<Bri
       const raw = z.record(z.string(), z.unknown()).parse(await readJson(request));
       const { send, ...manifest } = raw;
       const input = { request: workflowRequestSchema.parse(manifest), send: z.literal(true).optional().parse(send) };
-      if (externalOperations > 0 || (!operationsWorkflow.busy && (operationsActivity.busy || operationsTransport.busy || updateCheckInFlight || restartPending || closing || (directedService?.hasActiveRun() ?? false) || (planStore?.active().length ?? 0) > 0 || jobs.list().some(job => ['queued', 'dispatched', 'collecting'].includes(job.status))))) throw new HttpError(409, 'WORKFLOW_BUSY', '采集、更新或牛客操作正在执行');
+      if (externalOperations > 0 || (!operationsWorkflow.busy && (operationsActivity.busy || operationsTransport.busy || updateCheckInFlight || restartPending || closing || (hasActiveDirectedRun()) || (planStore?.active().length ?? 0) > 0 || jobs.list().some(job => ['queued', 'dispatched', 'collecting'].includes(job.status))))) throw new HttpError(409, 'WORKFLOW_BUSY', '采集、更新或牛客操作正在执行');
       return sendJson(response, 202, await operationsWorkflow.start(input.request, input.send === true));
     }
     const workflowMatch = requestUrl.pathname.match(/^\/v1\/nowcoder\/operations\/workflow\/([a-zA-Z0-9_-]{12,100})(\/stats)?$/u);
@@ -2379,6 +2411,7 @@ export async function startBridge(options: StartBridgeOptions = {}): Promise<Bri
     if (request.method === 'POST' && requestUrl.pathname === '/v1/jobs') {
       const input = createJobSchema.parse(await readJson(request));
       const inputSource = descriptorForHost(new URL(input.url).hostname)?.id;
+      if ((inputSource === 'nowcoder' || inputSource === 'github') && input.materialKind !== 'nowcoder-hot') requireCandidateIndex();
       const artifactBuildId = inputSource === 'zsxq'
         ? await refreshArtifactBuildId()
         : undefined;
@@ -2452,7 +2485,7 @@ export async function startBridge(options: StartBridgeOptions = {}): Promise<Bri
       }
       return sendJson(response, 200, {
         ...collectionPlans.status(),
-        directedRunActive: directedService?.hasActiveRun() ?? false,
+        directedRunActive: hasActiveDirectedRun(),
       });
     }
     if ((request.method === 'GET' || request.method === 'PUT') && requestUrl.pathname === '/v1/plans/nowcoder-schedule') {
@@ -2499,6 +2532,7 @@ export async function startBridge(options: StartBridgeOptions = {}): Promise<Bri
           });
         }
       }).parse(await readJson(request));
+      if (input.planId === 'nowcoder-agent-market') requireCandidateIndex();
       if (input.planId === 'zsxq-chen-teacher') await refreshArtifactBuildId();
       return sendJson(response, 202, await collectionPlans.run(
         input.planId,
@@ -2515,6 +2549,7 @@ export async function startBridge(options: StartBridgeOptions = {}): Promise<Bri
       return sendJson(response, 200, feJourneyCollector.status());
     }
     if (request.method === 'POST' && requestUrl.pathname === '/v1/fe-journey/collect') {
+      requireCandidateIndex();
       const input = runFeJourneySchema.parse(await readJson(request));
       if (!feJourneyCollector.status().enabled) {
         const status = feJourneyCollector.status();
@@ -2551,6 +2586,7 @@ export async function startBridge(options: StartBridgeOptions = {}): Promise<Bri
       return sendJson(response, 200, outcome);
     }
     if (request.method === 'POST' && requestUrl.pathname === '/v1/library/delete') {
+      requireCandidateIndex();
       const input = deleteLibrarySchema.parse(await readJson(request));
       const removeCandidates = (ids: readonly string[]): Promise<void> =>
         candidateIndex?.remove(ids) ?? Promise.resolve();

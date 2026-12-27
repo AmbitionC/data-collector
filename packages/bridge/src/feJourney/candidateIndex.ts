@@ -255,6 +255,42 @@ export async function readDirectedCandidateCatalog(
 }
 
 /** 本机库中仅供 fe-journey 使用的候选聚合索引。 */
+/** Startup only: a stalled OS open must not hide the Bridge or manufacture an empty index. */
+export interface CandidateIndexOpenOptions {
+  timeoutMs?: number;
+  readCatalog?: (path: string, signal: AbortSignal) => Promise<string>;
+}
+
+export class FeJourneyCandidateIndexUnavailableError extends Error {
+  readonly code = 'FE_JOURNEY_INDEX_UNAVAILABLE' as const;
+  constructor() {
+    super('fe-journey 候选索引读取超时；已暂停依赖候选索引的操作');
+    this.name = 'FeJourneyCandidateIndexUnavailableError';
+  }
+}
+
+async function readStartupCandidateCatalog(path: string, options: CandidateIndexOpenOptions): Promise<string> {
+  const controller = new AbortController();
+  const timeoutMs = options.timeoutMs ?? 5_000;
+  const readCatalog = options.readCatalog ?? ((file, signal) => readFile(file, { encoding: 'utf8', signal }));
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      readCatalog(path, controller.signal),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          // readFile cancellation is best-effort (a kernel open can still be pending).
+          // Deadline settles this operation once; neither late value nor failure reactivates it.
+          reject(new FeJourneyCandidateIndexUnavailableError());
+          controller.abort();
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 export class FeJourneyCandidateIndex {
   private readonly catalogPath: string;
   private entries: CandidateIndexEntry[];
@@ -265,12 +301,12 @@ export class FeJourneyCandidateIndex {
     this.entries = catalog.entries;
   }
 
-  static async open(libraryRoot: string): Promise<FeJourneyCandidateIndex> {
+  static async open(libraryRoot: string, options: CandidateIndexOpenOptions = {}): Promise<FeJourneyCandidateIndex> {
     const catalogPath = join(libraryRoot, '_catalog', 'fe-journey.json');
     try {
       return new FeJourneyCandidateIndex(
         libraryRoot,
-        parseCatalog(JSON.parse(await readFile(catalogPath, 'utf8')) as unknown),
+        parseCatalog(JSON.parse(await readStartupCandidateCatalog(catalogPath, options)) as unknown),
       );
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {

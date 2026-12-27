@@ -28,6 +28,7 @@ import {
 } from '../../packages/bridge/src/index.js';
 import { loadConfig } from '../../packages/bridge/src/config.js';
 import { JobStore } from '../../packages/bridge/src/jobs/store.js';
+import { NowcoderDirectedStore } from '../../packages/bridge/src/nowcoderDirected/store.js';
 import { CollectionPlanStore } from '../../packages/bridge/src/plans/store.js';
 import { CollectionPlanService } from '../../packages/bridge/src/plans/service.js';
 import { acquireArtifactLease } from '../../scripts/artifact-lease.mjs';
@@ -2542,6 +2543,123 @@ describe('local Bridge', () => {
     });
   });
 
+
+  it('listens after a hung candidate read but fences every dependent collection entry, including after a late result', async () => {
+    const root = await temporaryDirectory();
+    const configDir = join(root, '.config');
+    const repo = await temporaryDirectory();
+    await mkdir(configDir, { recursive: true });
+    await writeFile(join(configDir, 'sinks.json'), JSON.stringify({
+      sinks: { markdown: { type: 'markdown' }, 'fe-journey': { type: 'repo-inbox', repoPath: repo, commit: false, push: false } },
+      routes: { nowcoder: ['fe-journey'], github: ['fe-journey'] },
+    }));
+    const read = deferred<string>();
+    const fetcher = vi.fn(async () => { throw new Error('unexpected network'); });
+    const bridge = await startBridge({ port: 0, libraryRoot: root, configDir, fetch: fetcher,
+      candidateIndexOpenOptions: { readCatalog: () => read.promise, timeoutMs: 15 },
+    });
+    handles.push(bridge);
+    const { token } = await authorize(bridge);
+    const health = await requestJson(bridge.url, '/health');
+    expect(health).toMatchObject({ status: 200, body: { ok: true, candidateIndexAvailable: false, candidateIndexError: 'FE_JOURNEY_INDEX_UNAVAILABLE' } });
+    const inputs = [
+      ['/v1/nowcoder/search-sessions', {}],
+      ['/v1/nowcoder/runs', {}],
+      ['/v1/nowcoder/runs/928756ab-25d1-4ab3-8837-adcb6325a111/retry', {}],
+      ['/v1/fe-journey/collect', { force: true }],
+      ['/v1/plans/run', { planId: 'nowcoder-agent-market' }],
+      ['/v1/jobs', { url: 'https://www.nowcoder.com/discuss/1234' }],
+      ['/v1/jobs', { url: 'https://github.com/demo/repository' }],
+      ['/v1/library/delete', { all: true }],
+    ] as const;
+    for (const [path, body] of inputs) {
+      const response = await requestJson(bridge.url, path, { method: 'POST', token, body });
+      expect(response).toMatchObject({ status: 503, body: { error: { code: 'FE_JOURNEY_INDEX_UNAVAILABLE' } } });
+    }
+    read.resolve(JSON.stringify({ version: 1, entries: [] }));
+    await new Promise(resolve => setTimeout(resolve, 25));
+    expect(await requestJson(bridge.url, '/health')).toMatchObject({ status: 200, body: { candidateIndexAvailable: false } });
+    expect(await requestJson(bridge.url, '/v1/nowcoder/search-sessions', { method: 'POST', token, body: {} })).toMatchObject({ status: 503, body: { error: { code: 'FE_JOURNEY_INDEX_UNAVAILABLE' } } });
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(await requestJson(bridge.url, '/v1/plans/batches', { token })).toMatchObject({ status: 200, body: { batches: [] } });
+  });
+
+
+
+  it('reports a preserved durable directed run as active without initialization or network when the index read hangs', async () => {
+    const root = await temporaryDirectory();
+    const configDir = join(root, '.config');
+    const path = join(configDir, 'nowcoder-directed.json');
+    const now = new Date().toISOString();
+    const store = await NowcoderDirectedStore.open(path);
+    await store.createSession({
+      id: 'index-active-session', queries: ['Agent'], queryHash: 'a'.repeat(64),
+      requestedSort: 'latest', provider: 'nowcoder-json', sortVerified: true,
+      createdAt: now, expiresAt: new Date(Date.parse(now) + 30 * 60_000).toISOString(),
+      candidates: [{ id: 'candidate-1', canonicalUrl: 'https://www.nowcoder.com/feed/main/detail/one',
+        contentType: 'post', matchedQueries: ['Agent'], page: 1, rank: 1, publishedAt: now }],
+    }, { target: 1 });
+    const run = await store.startRun({ searchSessionId: 'index-active-session', selectedCandidateIds: [],
+      idempotencyKey: 'index-active-run', deliveryAuthorized: true }, {
+      buildEvidence: { applicationVersion: '0.4.134', bridgeBuildId: 'v0.4.134 · 8c08c8d',
+        artifactBuildId: 'v0.4.134 · 8c08c8d', extensionVersion: '0.4.134',
+        extensionBuildId: 'v0.4.134 · 8c08c8d', extensionCapabilities: ['nowcoder-detail-v1'], frozenAt: now },
+      runtimeId: '11111111-1111-4111-8111-111111111111',
+    });
+    expect(store.hasActiveRun()).toBe(true);
+    const before = store.getRun(run.id);
+    const fetcher = vi.fn(async () => { throw new Error('unexpected network'); });
+    const bridge = await startBridge({ port: 0, libraryRoot: root, configDir, fetch: fetcher,
+      candidateIndexOpenOptions: { readCatalog: () => new Promise(() => undefined), timeoutMs: 10 },
+    });
+    handles.push(bridge);
+    const { socket, token } = await authorize(bridge);
+    socket.send(envelope('extension.hello', 'active-index-unavailable', { version: '0.4.134' }));
+    await waitForExtensionReady(bridge);
+    expect(await requestJson(bridge.url, '/health')).toMatchObject({ status: 200, body: { candidateIndexAvailable: false, directedRunActive: true } });
+    expect(await requestJson(bridge.url, '/v1/nowcoder/runs/' + run.id, { token })).toMatchObject({ status: 503, body: { error: { code: 'FE_JOURNEY_INDEX_UNAVAILABLE' } } });
+    expect((await NowcoderDirectedStore.open(path)).getRun(run.id)).toEqual(before);
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it('preserves collecting fixed-plan child, recovery budget and parent through startup, reconnect and late frames with an unavailable index', async () => {
+    const root = await temporaryDirectory();
+    const configDir = join(root, '.config');
+    const plan = await CollectionPlanStore.open(join(configDir, 'collection-plans.json'));
+    const batch = await plan.start('nowcoder-agent-market', { trigger: 'manual', nowcoderReviewOnly: true });
+    const jobs = await JobStore.open(join(root, '_catalog', 'jobs.json'));
+    const queued = await jobs.create({
+      id: 'fixed-nowcoder-reconnect-index-unavailable', url: 'https://www.nowcoder.com/discuss/9876',
+      requestedBy: 'codex', batchId: batch.id, planId: 'nowcoder-agent-market', nowcoderReviewOnly: true,
+    });
+    await jobs.transition(queued.id, 'dispatched');
+    const collecting = await jobs.transition(queued.id, 'collecting');
+    const beforeBatch = plan.get(batch.id);
+    const fetcher = vi.fn(async () => { throw new Error('unexpected network'); });
+    const runUpdate = vi.fn(async () => ({ changed: false, commit: 'fixture', message: 'unexpected', checkedAt: new Date().toISOString() }));
+    const exit = vi.fn();
+    const bridge = await startBridge({ port: 0, libraryRoot: root, configDir, fetch: fetcher,
+      repoRoot: root, enableAutoUpdate: true, runUpdate, exit, updateIntervalMs: 10, readArtifactBuildId: async () => 'v0.4.134 · fixture',
+      candidateIndexOpenOptions: { readCatalog: () => new Promise(() => undefined), timeoutMs: 10 },
+    });
+    handles.push(bridge);
+    const { socket, token } = await authorize(bridge);
+    socket.send(envelope('extension.hello', 'index-unavailable-reconnect', { version: '0.4.134' }));
+    await waitForExtensionReady(bridge);
+    await new Promise(resolve => setTimeout(resolve, 75));
+    expect(await requestJson(bridge.url, '/v1/jobs/' + queued.id, { token })).toEqual({ status: 200, body: collecting });
+    socket.send(envelope('job.progress', queued.id, { stage: 'collecting' }));
+    socket.send(envelope('job.result', queued.id, { document: document({ source: 'nowcoder', kind: 'post', url: queued.url, canonicalUrl: queued.url }) }));
+    socket.send(envelope('job.error', queued.id, { code: 'RECOVERY_LIMIT_EXCEEDED', message: 'late terminal' }));
+    await new Promise(resolve => setTimeout(resolve, 75));
+    expect(await requestJson(bridge.url, '/v1/jobs/' + queued.id, { token })).toEqual({ status: 200, body: collecting });
+    expect((await JobStore.open(join(root, '_catalog', 'jobs.json'))).get(queued.id)).toEqual(collecting);
+    expect((await CollectionPlanStore.open(join(configDir, 'collection-plans.json'))).get(batch.id)).toEqual(beforeBatch);
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(runUpdate).not.toHaveBeenCalled();
+    expect(exit).not.toHaveBeenCalled();
+  });
+
   it('keeps the Bridge available when the optional fe-journey candidate index is corrupt', async () => {
     const root = await temporaryDirectory();
     const repo = await temporaryDirectory();
@@ -2845,6 +2963,7 @@ describe('local Bridge', () => {
       status: 200,
       body: {
         ok: true,
+        candidateIndexAvailable: true,
         version: APP_VERSION,
         bridgeCapabilities: [NOWCODER_HOT_MATERIAL_CAPABILITY, NOWCODER_OPERATIONS_CAPABILITY, NOWCODER_BROWSER_OPERATIONS_CAPABILITY, NOWCODER_ARTICLE_CAPABILITY, COLLECTOR_CHANNEL_CLAIM_CAPABILITY, INVEST_OUTREACH_CAPABILITY],
         collectorChannelOccupied: false,
