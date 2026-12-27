@@ -31,6 +31,7 @@ export type NowcoderDomainBudget = z.infer<typeof domainBudgetSchema>;
 export const nowcoderPublishingStatusSchema = z.object({
   schemaVersion: z.literal(1), policy: nowcoderPublishingPolicySchema,
   usage: z.object({ lastHour: z.number().int().nonnegative(), last24Hours: z.number().int().nonnegative() }).strict(),
+  manualReservations: z.object({ lastHour: z.number().int().nonnegative(), last24Hours: z.number().int().nonnegative() }).strict().optional(),
   nextAllowedAt: z.iso.datetime().nullable(), verification: nowcoderVerificationPauseSchema.nullable(), domainBudget: domainBudgetSchema.optional(),
 }).strict();
 export type NowcoderPublishingStatus = z.infer<typeof nowcoderPublishingStatusSchema>;

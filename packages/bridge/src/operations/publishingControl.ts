@@ -16,6 +16,8 @@ const historyEntry = z.object({ opportunityId: z.union([operationIdSchema, artic
 }).refine(e => e.channel === 'article' ? e.opportunityId.startsWith('article-') && !!e.browser && !!e.accountId : e.opportunityId.startsWith('ops-'), '历史所属渠道不符');
 export type PublishingHistoryEntry = z.input<typeof historyEntry>;
 type HistoryEvent = z.output<typeof historyEntry>;
+type HistoryInput = PublishingHistoryEntry[] | { attempts: PublishingHistoryEntry[]; manualReplyBounds: string[] };
+type History = { attempts: HistoryEvent[]; manual: number[] };
 const accessRestrictionSchema = z.object({
   channel: z.enum(['comment', 'article']), accountId: nowcoderAccountIdSchema.optional(),
   detectedAt: z.string().datetime(), requestId: z.string().uuid(), until: z.string().datetime().nullable(),
@@ -42,6 +44,13 @@ function checkDomainBudget(hasDomain: boolean, budget: NowcoderDomainBudget | un
 
 export class NowcoderPublishingControl {
   private pending: Promise<unknown> = Promise.resolve();
+  // Admission serializes the durable write. Hold this separate guard through owner checks and the receipt.
+  private inFlight = false;
+  claimPublication(): () => void {
+    if (this.inFlight) throw new HttpError(409, 'PUBLISH_BUSY', '已有发送正在核验或等待回执，本次未发送');
+    this.inFlight = true;
+    return () => { this.inFlight = false; };
+  }
   private seenFile = false;
   private memoryPause: NowcoderVerificationPause | undefined;
   private memoryRestrictions: AccessRestriction[] = [];
@@ -55,7 +64,7 @@ export class NowcoderPublishingControl {
   /** True while one account serves both channels: its captcha must stop comments and posts alike. */
   private readonly sharedAccount: () => boolean;
   private readonly sleep: (ms: number) => Promise<void>;
-  constructor(private readonly path: string, private readonly history: () => Promise<PublishingHistoryEntry[]>,
+  constructor(private readonly path: string, private readonly history: () => Promise<HistoryInput>,
     private readonly options: ControlOptions = {}) {
     this.sharedAccount = options.sharedAccount ?? (() => false);
     this.now = options.now ?? Date.now;
@@ -94,9 +103,13 @@ export class NowcoderPublishingControl {
     await atomicWriteText(dirname(this.path), this.path, `${JSON.stringify(checked, null, 2)}\n`);
     this.seenFile = true;
   }
-  private async read(persist = true): Promise<{ state: State; events: HistoryEvent[] }> {
-    let events: HistoryEvent[];
-    try { events = z.array(historyEntry).parse(await this.history()); }
+  private async read(persist = true): Promise<{ state: State; history: History }> {
+    let events: HistoryEvent[], manual: number[];
+    try {
+      const rows = await this.history();
+      events = z.array(historyEntry).parse(Array.isArray(rows) ? rows : rows.attempts);
+      manual = Array.isArray(rows) ? [] : z.array(z.iso.datetime()).parse(rows.manualReplyBounds).map(Date.parse);
+    }
     catch { throw new HttpError(409, 'PUBLISH_HISTORY_UNAVAILABLE', '发布历史记录不可用，请核对本机运营记录；已停止发布'); }
     let state: State, fresh = false;
     try {
@@ -140,20 +153,23 @@ export class NowcoderPublishingControl {
         .sort((a, b) => b.publication.updatedAt.localeCompare(a.publication.updatedAt))[0];
       if (unresolved) {
         state.verification = { id: unresolved.publication.requestId, detectedAt: unresolved.publication.updatedAt, sourceUrl: unresolved.sourceUrl,
-          ...(unresolved.channel === 'article' ? { channel: 'article', articleId: unresolved.opportunityId, browser: unresolved.browser!, accountId: unresolved.accountId! } : { opportunityId: unresolved.opportunityId }),
+          ...(unresolved.channel === 'article' ? { channel: 'article', articleId: unresolved.opportunityId, browser: unresolved.browser!, accountId: unresolved.accountId! } : {
+            opportunityId: unresolved.opportunityId, ...(unresolved.publication.commentAccount ? {
+              browser: unresolved.publication.commentAccount.browser, accountId: unresolved.publication.commentAccount.accountId,
+            } : {}) }),
           key: unresolved.publication.key, requestId: unresolved.publication.requestId };
         this.memoryPause = state.verification; fresh = true;
       }
     }
     this.memoryPause = state.verification ?? undefined;
     if (fresh && persist) await this.write(state);
-    return { state, events };
+    return { state, history: { attempts: events, manual } };
   }
-  private availableAt(state: State, events: HistoryEvent[], count = 1, channel: 'comment' | 'article' = 'comment', now = this.now()): number {
-    const times = events.map(e => Date.parse(e.publication.createdAt)).sort((a, b) => a - b);
+  private availableAt(state: State, history: History, count = 1, channel: 'comment' | 'article' = 'comment', now = this.now()): number {
+    const times = history.attempts.map(e => Date.parse(e.publication.createdAt)).concat(history.manual).sort((a, b) => a - b);
     const intervalAt = Math.max(now, times.length ? times[times.length - 1]! + state.policy.minIntervalMs : now);
     if (channel === 'article') return intervalAt;
-    const channelTimes = events.filter(e => e.channel === 'comment').map(e => Date.parse(e.publication.createdAt)).sort((a, b) => a - b);
+    const channelTimes = history.attempts.filter(e => e.channel === 'comment').map(e => Date.parse(e.publication.createdAt)).concat(history.manual).sort((a, b) => a - b);
     const hour = channelTimes.filter(t => t > now - HOUR), day = channelTimes.filter(t => t > now - DAY);
     const maxHour = state.policy.maxPerHour, maxDay = state.policy.maxPer24Hours;
     return Math.max(intervalAt,
@@ -161,21 +177,23 @@ export class NowcoderPublishingControl {
       day.length + count > maxDay ? day[day.length + count - maxDay - 1]! + DAY : now);
   }
   /** An unconfirmed linked submission reserves capacity. Only confirmed plain submissions grow the allowance. */
-  private domainBudget(events: HistoryEvent[], now: number, channel: NowcoderPublishingChannel,
+  private domainBudget(history: History, now: number, channel: NowcoderPublishingChannel,
     articleAccountId = this.options.articleAccountId): NowcoderDomainBudget | undefined {
     let route: Route | undefined;
     try { route = this.options.commentRoute?.(); } catch { return undefined; }
     const account = channel === 'article' ? articleAccountId : route?.accountId;
-    const since = route ? Date.parse(route.since) : 0;
+    // A socket or the start time of the latest assignment cannot identify a previous author.
+    if (!account) return undefined;
     const { days, maxPercent } = NOWCODER_DOMAIN_POLICY;
+    if (history.manual.some(bound => bound > now - days * DAY)) return undefined;
     let counted = 0, withDomain = 0, unconfirmedWithDomain = 0;
-    for (const event of events) {
+    for (const event of history.attempts) {
       const { publication, hasDomain } = event;
       const at = Date.parse(publication.diagnostics?.submitClickedAt ?? publication.createdAt);
       if (publication.state === 'rejected' || at <= now - days * DAY || at > now) continue;
-      if (event.channel === 'article') {
-        if (event.accountId !== account) continue;
-      } else if (route?.accountId !== account || at < since) continue;
+      // Legacy, unbound comments must never grant credit to whichever account is selected now.
+      if (!event.accountId) return undefined;
+      if (event.accountId !== account) continue;
       if (hasDomain === undefined) return undefined;
       if (publication.state !== 'published') {
         if (!hasDomain) continue;
@@ -187,27 +205,30 @@ export class NowcoderPublishingControl {
     return { days, maxPercent, counted, withDomain, unconfirmedWithDomain,
       allowNext: (withDomain + 1) * 100 <= (counted + 1) * maxPercent };
   }
-  private summarize(state: State, events: HistoryEvent[], now = this.now()): NowcoderPublishingStatus {
-    const times = events.filter(e => e.channel === 'comment').map(e => Date.parse(e.publication.createdAt)), earliest = this.availableAt(state, events, 1, 'comment', now);
-    return { schemaVersion: 1, domainBudget: this.domainBudget(events, now, 'comment'), policy: state.policy,
+  private summarize(state: State, history: History, now = this.now()): NowcoderPublishingStatus {
+    const times = history.attempts.filter(e => e.channel === 'comment').map(e => Date.parse(e.publication.createdAt)), earliest = this.availableAt(state, history, 1, 'comment', now);
+    return { schemaVersion: 1, domainBudget: this.domainBudget(history, now, 'comment'), policy: state.policy,
       usage: { lastHour: times.filter(t => t > now - HOUR).length, last24Hours: times.filter(t => t > now - DAY).length },
+      ...(history.manual.some(t => t > now - DAY) ? { manualReservations: {
+        lastHour: history.manual.filter(t => t > now - HOUR).length, last24Hours: history.manual.filter(t => t > now - DAY).length,
+      } } : {}),
       nextAllowedAt: earliest > now ? new Date(earliest).toISOString() : null, verification: state.verification };
   }
   async status(): Promise<NowcoderPublishingStatus> {
-    return this.serialize(async () => { const { state, events } = await this.read(); return this.summarize(state, events); });
+    return this.serialize(async () => { const { state, history } = await this.read(); return this.summarize(state, history); });
   }
   async recoverySnapshot(): Promise<{ now: number; publishing: NowcoderPublishingStatus }> {
     return this.serialize(async () => {
-      const { state, events } = await this.read(false), now = this.now();
-      return { now, publishing: this.summarize(state, events, now) };
+      const { state, history } = await this.read(false), now = this.now();
+      return { now, publishing: this.summarize(state, history, now) };
     });
   }
   async articleStatus(accountId = this.options.articleAccountId): Promise<ArticlePublishingStatus> {
     return this.serialize(async () => {
-      const { state, events } = await this.read(), now = this.now(), earliest = this.availableAt(state, events, 1, 'article', now);
-      return { schemaVersion: 1, domainBudget: this.domainBudget(events, now, 'article', accountId),
+      const { state, history } = await this.read(), now = this.now(), earliest = this.availableAt(state, history, 1, 'article', now);
+      return { schemaVersion: 1, domainBudget: this.domainBudget(history, now, 'article', accountId),
         policy: { minIntervalMs: state.policy.minIntervalMs, maxPer24Hours: null },
-        usage: { last24Hours: events.filter(e => e.channel === 'article' && Date.parse(e.publication.createdAt) > now - DAY).length },
+        usage: { last24Hours: history.attempts.filter(e => e.channel === 'article' && Date.parse(e.publication.createdAt) > now - DAY).length },
         nextAllowedAt: earliest > now ? new Date(earliest).toISOString() : null, verification: verificationBlocks(state.verification, 'article') ? state.verification : null };
     });
   }
@@ -221,12 +242,13 @@ export class NowcoderPublishingControl {
   async assertCapacity(count = 1, ignoreInterval = false, hasDomain = false): Promise<void> {
     if (!Number.isSafeInteger(count) || count < 1) throw new Error('发布数量无效');
     await this.serialize(async () => {
-      const { state, events } = await this.read(), status = this.summarize(state, events);
+      const { state, history } = await this.read(), status = this.summarize(state, history);
       this.assertAccess('comment');
       if (verificationBlocks(status.verification, 'comment')) throw new HttpError(409, 'PUBLISH_VERIFICATION_PAUSED', '评论账号的牛客验证尚待处理，评论已暂停；完成原页验证后显式核验恢复');
       if (count > status.policy.maxPerHour || count > status.policy.maxPer24Hours) throw new HttpError(429, 'PUBLISH_BUDGET_EXHAUSTED', '整批数量超过本机累计上限，请缩小清单并重新审阅；未发送');
-      if (status.usage.lastHour + count > status.policy.maxPerHour || status.usage.last24Hours + count > status.policy.maxPer24Hours) {
-        throw new HttpError(429, 'PUBLISH_BUDGET_EXHAUSTED', `本机累计上限内整批可用额度不足，按当前记录最早 ${new Date(this.availableAt(state, events, count)).toISOString()} 可容纳本清单；保留未执行条目，届时重新读取语境并审阅`);
+      if (status.usage.lastHour + (status.manualReservations?.lastHour ?? 0) + count > status.policy.maxPerHour
+        || status.usage.last24Hours + (status.manualReservations?.last24Hours ?? 0) + count > status.policy.maxPer24Hours) {
+        throw new HttpError(429, 'PUBLISH_BUDGET_EXHAUSTED', `本机累计上限内整批可用额度不足，按当前记录最早 ${new Date(this.availableAt(state, history, count)).toISOString()} 可容纳本清单；保留未执行条目，届时重新读取语境并审阅`);
       }
       if (!ignoreInterval && status.nextAllowedAt) throw new HttpError(429, 'PUBLISH_INTERVAL_REQUIRED', `发布间隔未到，请在 ${status.nextAllowedAt} 后重试原清单；未发送`);
       checkDomainBudget(hasDomain, status.domainBudget);
@@ -245,7 +267,7 @@ export class NowcoderPublishingControl {
   }
   async configure(raw: unknown): Promise<NowcoderPublishingStatus> {
     const policy: NowcoderPublishingPolicy = nowcoderPublishingPolicySchema.parse(raw);
-    return this.serialize(async () => { const { state, events } = await this.read(); state.policy = policy; await this.write(state); return this.summarize(state, events); });
+    return this.serialize(async () => { const { state, history } = await this.read(); state.policy = policy; await this.write(state); return this.summarize(state, history); });
   }
   async pause(input: Omit<NowcoderVerificationPause, 'id' | 'detectedAt'>): Promise<NowcoderVerificationPause> {
     const shared = this.sharedAccount();
@@ -268,11 +290,11 @@ export class NowcoderPublishingControl {
   async clearVerification(id: string): Promise<void> {
     const epoch = { ...this.observedPauseEpoch };
     await this.serialize(async () => {
-      const { state, events } = await this.read();
+      const { state, history } = await this.read();
       if (state.verification?.id !== id) throw new HttpError(409, 'PUBLISH_VERIFICATION_CHANGED', '待处理验证已变化，请重读发布状态；未恢复');
       const pause = state.verification;
       const owner = pause.articleId ?? pause.opportunityId;
-      const linkedRequests = owner && pause.key ? events.filter(e => e.opportunityId === owner && e.publication.key === pause.key).map(e => e.publication.requestId) : [];
+      const linkedRequests = owner && pause.key ? history.attempts.filter(e => e.opportunityId === owner && e.publication.key === pause.key).map(e => e.publication.requestId) : [];
       state.clearedRequestIds = [...new Set([...state.clearedRequestIds, pause.requestId, ...linkedRequests])];
       state.verification = null; await this.write(state); this.memoryPause = undefined;
       for (const channel of ['comment', 'article'] as const) if (verificationBlocks(pause, channel)) this.clearedPauseEpoch[channel] = epoch[channel];

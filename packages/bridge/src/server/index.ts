@@ -53,7 +53,7 @@ import {
 import { AccessTokenManager } from '../auth.js';
 import { loadConfig, type ConfigOverrides } from '../config.js';
 import { NowcoderScheduleStore } from '../plans/nowcoderSchedule.js';
-import { readCommentRoute } from '../operations/commentRoute.js';
+import { commentChannel, readCommentRoute, verifyCommentOwner } from '../operations/commentRoute.js';
 import { createNowcoderPublishingStores } from '../operations/publishingStores.js';
 import { getNowcoderRecoveryAdvice, getRecoveryFailureAdvice, recoveryAttemptSchema } from '../operations/recovery.js';
 import { NowcoderOperationsTransport } from '../operations/transport.js';
@@ -746,10 +746,11 @@ export async function startBridge(options: StartBridgeOptions = {}): Promise<Bri
   let updateCheckInFlight = false;
   let externalOperations = 0;
   const commentRuntime = () => {
-    const route = readCommentRoute(config.configDir), socket = route ? articleSocket : extensionSocket;
+    const route = readCommentRoute(config.configDir), article = commentChannel(route) === 'articles';
+    const socket = article ? articleSocket : extensionSocket;
     const runtime = socket ? extensionRuntime.get(socket) : undefined;
-    return { socket, capabilities: runtime?.capabilities ?? [], matches: extensionMatchesArtifact(socket),
-      connected: route ? articleReady && runtime?.browserFamily === route.browser : extensionReady };
+    return { socket, route, capabilities: runtime?.capabilities ?? [], matches: extensionMatchesArtifact(socket),
+      connected: (article ? articleReady : extensionReady) && (!route || runtime?.browserFamily === route.browser) };
   };
   const operationsTransport = new NowcoderOperationsTransport(() => {
     const current = commentRuntime();
@@ -758,14 +759,21 @@ export async function startBridge(options: StartBridgeOptions = {}): Promise<Bri
         && !(hasActiveDirectedRun())
         && !(current.socket === articleSocket && (articlesActivity.busy || articleTransport.busy || outreachBusy())) };
   });
-  const operationsActivity = new NowcoderOperationsActivity(operations, operationsTransport, options.fetch ?? fetch, publishingControl, async () => {
-    const route = readCommentRoute(config.configDir);
-    if (!route) return;
-    const result = await articlesActivity.account(route.browser, route.accountId);
-    if (result.kind !== 'account' || result.identity.userId !== route.accountId) {
-      throw new HttpError(409, 'COMMENT_ACCOUNT_MISMATCH', result.kind === 'attention' ? result.message : '当前登录账号不是指定的评论账号，未发送');
-    }
-  });
+  const operationsActivity = new NowcoderOperationsActivity(operations, operationsTransport, options.fetch ?? fetch, publishingControl,
+    (entry, expected, resume) => verifyCommentOwner(commentRuntime, async route => {
+      if (route.browser === 'chrome' && !resume) return articlesActivity.account(route.browser, route.accountId);
+      const requestId = crypto.randomUUID();
+      const result = route.browser === 'chrome'
+        ? await articleTransport.execute({ kind: 'account', expectedAccountId: route.accountId }, requestId, route.browser)
+        : await operationsTransport.account(route.accountId, requestId);
+      if (result.kind === 'attention') await publishingControl.observeAccessRestriction('comment', requestId, result.code, route.accountId);
+      if ((result.kind === 'attention' && result.code === 'VERIFICATION_REQUIRED') || result.diagnostics?.verificationObservedAt) {
+        if (!resume) await publishingControl.pause({ requestId, sourceUrl: entry.canonicalUrl, opportunityId: entry.id,
+          browser: route.browser, accountId: route.accountId });
+        throw new HttpError(409, 'VERIFICATION_REQUIRED', '牛客要求验证，保留原页并停止发布');
+      }
+      return result;
+    }, expected));
   const articleTransport = new ArticleTransport(() => ({
     socket: articleSocket,
     ready: !closing && !updateCheckInFlight && !restartPending && articleReady && extensionMatchesArtifact(articleSocket),

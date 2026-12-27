@@ -13,6 +13,7 @@ import { listLibrary } from '../library/manage.js';
 import { projectOrganized } from '../library/storedDocument.js';
 import { atomicWriteText } from '../library/writer.js';
 import { HttpError } from '../server/http.js';
+import type { VerifiedCommentRoute } from './commentRoute.js';
 import type { PublicationAdmissionQueue } from './admission.js';
 
 const hash = (title: string, body: string) => createHash('sha256').update(`${title}\n${body}`).digest('hex');
@@ -183,7 +184,7 @@ export class NowcoderOperationsStore {
     });
   }
 
-  async beginPublication(id: string, raw: unknown, requestId: string): Promise<{ entry: NowcoderOperation; publication: OperationPublication; dispatch: boolean }> {
+  async beginPublication(id: string, raw: unknown, requestId: string, owner?: VerifiedCommentRoute): Promise<{ entry: NowcoderOperation; publication: OperationPublication; dispatch: boolean }> {
     const input = operationPublishSchema.parse(raw);
     return this.serialize(() => this.admit(async () => {
       const entry = await this.get(id);
@@ -203,8 +204,9 @@ export class NowcoderOperationsStore {
       // Admission and the durable attempt share this store's global serialization.
       // Existing-key inspection above never consumes another slot.
       await this.hooks.beforePublication?.(entry);
+      if (owner && !owner.current()) throw new HttpError(409, 'COMMENT_ROUTE_CHANGED', '核验后账号或插件连接已变化，未发送');
       const now = new Date().toISOString();
-      const publication: OperationPublication = { key: input.key, requestId, draftHash, requestedRevision: input.revision, state: 'dispatching', createdAt: now, updatedAt: now };
+      const publication: OperationPublication = { ...(owner ? { commentAccount: owner.binding } : {}), key: input.key, requestId, draftHash, requestedRevision: input.revision, state: 'dispatching', createdAt: now, updatedAt: now };
       const saved = await this.save({ ...entry, publicationAttempts: [...attempts, publication], revision: entry.revision + 1, updatedAt: now });
       await this.hooks.afterPublication?.();
       return { entry: saved, publication, dispatch: true };

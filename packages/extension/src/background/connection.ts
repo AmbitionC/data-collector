@@ -18,6 +18,7 @@ import {
   NOWCODER_OPERATIONS_CAPABILITY,
   NOWCODER_BROWSER_OPERATIONS_CAPABILITY,
   nowcoderOperationActionSchema,
+  commentAccountProbeSchema,
   nowcoderOperationResultSchema,
   type NowcoderOperationAction,
   type NowcoderOperationResult,
@@ -1094,6 +1095,26 @@ export class BridgeConnection {
     }
 
     if (message.type === 'operations.execute') {
+      const probe = commentAccountProbeSchema.safeParse(message.payload);
+      if (probe.success) {
+        // Never forward a caller-supplied action to the article handler on the collector.
+        const blocked = { kind: 'attention', code: 'COMMENT_OWNER_UNVERIFIED', message: '未能核实评论账号，未发送', submission: 'not_attempted' };
+        const { expectedAccountId } = probe.data;
+        if (this.connectionRole !== 'collector' || this.dependencies.browserFamily !== 'edge'
+          || !this.articleHandler || !this.operationsHandler || this.busy || this.operationsRequests.has(message.requestId)) {
+          if (isCurrent()) this.send('operations.result', message.requestId, blocked);
+          return;
+        }
+        this.activeOperations++;
+        try {
+          const result = articleResultSchema.parse(await this.articleHandler({ kind: 'account', expectedAccountId }));
+          const valid = result.kind === 'attention' || (result.kind === 'account' && result.identity.userId === expectedAccountId);
+          if (isCurrent()) this.send('operations.result', message.requestId, valid ? result : blocked);
+        } catch {
+          if (isCurrent()) this.send('operations.result', message.requestId, blocked);
+        } finally { this.activeOperations--; }
+        return;
+      }
       const parsed = nowcoderOperationActionSchema.safeParse(message.payload);
       if (!parsed.success || !this.operationsHandler) return;
       let flight = this.operationsRequests.get(message.requestId);

@@ -61,12 +61,14 @@ export class NowcoderArticlesActivity {
     const input = articlePublishSchema.parse(raw);
     if (this.publishing.has(id)) throw new HttpError(409, 'ARTICLE_BUSY', '该文章发送仍在执行，请等待原回执');
     this.active++; this.publishing.add(id);
+    let release: (() => void) | undefined;
     try {
       const entry = await this.required(id);
       if (entry.browser !== input.browser || entry.accountId !== input.accountId) throw new HttpError(409, 'ARTICLE_ACCOUNT_MISMATCH', '发送目标与文章绑定账号或浏览器不符');
       if (!entry.publicationAttempts.some(a => a.key === input.key)) {
         if (entry.revision !== input.revision || entry.contentHash !== input.contentHash) throw new HttpError(409, 'ARTICLE_STALE', '文章内容或版本已变化，请重读');
         if (!entry.preview) throw new HttpError(409, 'ARTICLE_PREVIEW_REQUIRED', '请先预览文章并核对账号');
+        release = this.control.claimPublication();
         await this.control.assertArticleCapacity(false, entry.accountId);
         const actual = await this.probe(entry.browser, entry.accountId, id);
         if (actual.kind === 'attention') return { id, revision: entry.revision, attention: actual };
@@ -88,7 +90,7 @@ export class NowcoderArticlesActivity {
       catch (error) { await this.store.finishPublication(id, input.key, result); throw error; }
       const publication = await this.store.finishPublication(id, input.key, result), saved = await this.required(id);
       return { id, revision: saved.revision, publication, ...(saved.receipt ? { receipt: saved.receipt } : {}), ...(result.kind === 'attention' ? { attention: result } : {}) };
-    } finally { this.active--; this.publishing.delete(id); }
+    } finally { release?.(); this.active--; this.publishing.delete(id); }
   }
   private verificationAction(entry: NowcoderArticle, key: string): ArticleAction {
     const attempt = entry.publicationAttempts.find(a => a.key === key);

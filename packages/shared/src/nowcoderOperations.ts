@@ -1,9 +1,11 @@
 import { z } from 'zod';
 import { MAX_REPLY_CHARACTERS } from './nowcoderReplyStyle.js';
 import { nowcoderConversationSchema, nowcoderContextChangesSchema, nowcoderOperationDiagnosticsSchema, nowcoderOperationFailureSchema } from './nowcoderConversation.js';
-import { articlePostUrlSchema } from './nowcoderArticles.js';
+import { articlePostUrlSchema, browserFamilySchema, nowcoderAccountIdSchema } from './nowcoderArticles.js';
 
 export const NOWCODER_OPERATIONS_CAPABILITY = 'nowcoder-operations-v1';
+// A collector may verify its comment owner. This message cannot carry an article or a URL.
+export const commentAccountProbeSchema = z.object({ kind: z.literal('comment-account'), expectedAccountId: nowcoderAccountIdSchema }).strict();
 export const operationIdSchema = z.string().regex(/^ops-[a-f0-9]{12}$/u);
 const hashSchema = z.string().regex(/^[a-f0-9]{64}$/u);
 export const operationStatusSchema = z.enum(['queued', 'drafted', 'reviewed', 'replied', 'skipped']);
@@ -36,6 +38,9 @@ const replyUrlSchema = z.string().url().max(4096).refine(value => {
     && !url.port && /^\/discuss\/comment\/\d+$/u.test(url.pathname);
 }, '请填写真实的牛客评论链接');
 export const operationPublicationSchema = z.object({
+  // Server-observed assignment. Old attempts remain readable, never inferred from a later route.
+  commentAccount: z.object({ accountId: nowcoderAccountIdSchema, browser: browserFamilySchema,
+    since: z.iso.datetime(), observedAt: z.iso.datetime() }).strict().optional(),
   key: z.string().regex(/^[a-zA-Z0-9_-]{12,100}$/u), requestId: z.string().uuid(),
   draftHash: hashSchema, requestedRevision: z.number().int().positive(),
   state: z.enum(['dispatching', 'published', 'uncertain', 'rejected']),

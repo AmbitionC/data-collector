@@ -165,7 +165,8 @@ const day = 86_400_000;
 const accountId = '123456';
 const sample = (i: number, hasDomain = false, channel: 'comment' | 'article' = 'comment', state = 'published', at = base - 2 * day - i * 60_000) => ({
   ...event(at, { state, requestId: randomUUID() }), hasDomain, channel,
-  ...(channel === 'article' ? { opportunityId: 'article-abcdef123456', browser: 'chrome' as const, accountId } : {}),
+  accountId, browser: 'chrome' as const,
+  ...(channel === 'article' ? { opportunityId: 'article-abcdef123456' } : {}),
 });
 async function sameAccount(history: ReturnType<typeof sample>[]) {
   const { NowcoderPublishingControl } = await import('../../packages/bridge/src/operations/publishingControl.js');
@@ -224,4 +225,72 @@ it('recovers explicit account restriction from old durable attempt if pause writ
   const c = await fixture([event(base - 3600_000, { state: 'rejected', attentionCode: 'ACCOUNT_RESTRICTED' })]);
   await expect(c.control.assertCapacity()).rejects.toMatchObject({ code: 'PUBLISH_ACCOUNT_RESTRICTED' });
   await expect(c.reopen().assertCapacity()).rejects.toMatchObject({ code: 'PUBLISH_ACCOUNT_RESTRICTED' });
+});
+
+const collector = '654321';
+const otherComment = (index: number, brand = false, state = 'published', at = base - index * 60_000) =>
+  ({ ...sample(index, brand, 'comment', state, at), accountId: collector, browser: 'edge' as const });
+it('keeps the same seven-day owners across Edge, Chrome, Edge and a later since', async () => {
+  const { NowcoderPublishingControl } = await import('../../packages/bridge/src/operations/publishingControl.js');
+  const path = join(await dirs.create('route-switch-'), 'control.json');
+  const history = [
+    { ...sample(1, false, 'comment', 'published', base - 20 * 60_000), accountId, browser: 'chrome' as const },
+    otherComment(2, true, 'uncertain'), sample(3, false, 'article'),
+  ];
+  let route: {accountId: string; since: string} | undefined;
+  const control = new NowcoderPublishingControl(path, async () => history, { now: () => base,
+    commentRoute: () => route ?? { accountId: collector, since: new Date(base - day).toISOString() }, articleAccountId: accountId });
+  const chrome = { counted: 2, withDomain: 0, unconfirmedWithDomain: 0 };
+  const edge = { counted: 1, withDomain: 1, unconfirmedWithDomain: 1 };
+  for (const next of [undefined, base - 8 * day, undefined, base - 60_000]) {
+    route = next === undefined ? undefined : { accountId, since: new Date(next).toISOString() };
+    const status = await control.status();
+    expect(status.domainBudget).toMatchObject(route ? chrome : edge);
+    expect((await control.articleStatus()).domainBudget).toMatchObject(chrome);
+    expect(status.usage).toEqual({ lastHour: 2, last24Hours: 2 });
+  }
+  expect(JSON.parse(await readFile(path, 'utf8')).knownRequestIds).toHaveLength(3);
+});
+it('never grants a brand slot using another owner’s plain history', async () => {
+  const history = Array.from({ length: 16 }, (_, i) => otherComment(i + 1, false, 'published', base - 2 * day - i * 60_000));
+  const control = await sameAccount(history);
+  for (const result of [await control.status(), await control.articleStatus()]) {
+    expect(result.domainBudget).toMatchObject({ counted: 0, withDomain: 0, allowNext: false });
+  }
+  await expect(control.assertArticleCapacity(true)).rejects.toMatchObject({ code: 'PUBLISH_DOMAIN_SHARE' });
+});
+it('withholds both brand budgets on unbound history without resetting comment limits', async () => {
+  const unknown = { ...sample(1, true, 'comment', 'uncertain', base - 10 * 60_000), accountId: undefined };
+  const control = await sameAccount([unknown]);
+  const status = await control.status();
+  expect(status.domainBudget).toBeUndefined();
+  expect((await control.articleStatus()).domainBudget).toBeUndefined();
+  expect(status.usage).toMatchObject({ lastHour: 1, last24Hours: 1 });
+  await expect(control.assertCapacity(1, false, true)).rejects.toMatchObject({ code: 'PUBLISH_DOMAIN_SHARE' });
+  await expect(control.assertCapacity()).resolves.toBeUndefined();
+});
+it('does not infer an owner from the default collector socket', async () => {
+  const c = await fixture([{ ...sample(1, false), accountId: collector }]);
+  expect((await c.control.recoverySnapshot()).publishing.domainBudget).toBeUndefined();
+});
+
+it('uses the recorded upper bound for spacing, hour, day and week without guessing a publish timestamp', async () => {
+  const { NowcoderPublishingControl } = await import('../../packages/bridge/src/operations/publishingControl.js');
+  const path = join(await dirs.create('manual-bound-'), 'control.json');
+  let now = base;
+  const history = { attempts: [], manualReplyBounds: [new Date(base).toISOString()] };
+  const control = new NowcoderPublishingControl(path, async () => history, { now: () => now,
+    commentRoute: () => ({ accountId, since: new Date(base - 2 * day).toISOString() }), articleAccountId: accountId });
+  await control.configure({ minIntervalMs: 120000, maxPerHour: 2, maxPer24Hours: 1 });
+  expect((await control.status()).nextAllowedAt).toBe(new Date(base + day).toISOString());
+  now += 120000;
+  await expect(control.assertArticleCapacity()).resolves.toBeUndefined();
+  now = base + 3600000;
+  expect((await control.status()).manualReservations).toEqual({ lastHour: 0, last24Hours: 1 });
+  await expect(control.assertCapacity(1, true)).rejects.toMatchObject({ code: 'PUBLISH_BUDGET_EXHAUSTED' });
+  now = base + day;
+  await expect(control.assertCapacity()).resolves.toBeUndefined();
+  expect((await control.status()).domainBudget).toBeUndefined();
+  now = base + 7 * day;
+  expect((await control.articleStatus()).domainBudget).toMatchObject({ counted: 0, allowNext: false });
 });

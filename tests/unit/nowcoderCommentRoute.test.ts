@@ -59,3 +59,36 @@ it('gives the hour around a post to the post', () => {
   expect(postHoldUntil(at('12:00'), open)).toBeNull();
   expect(postHoldUntil(at('18:00'), open)).toBe(at('18:35'));
 });
+
+it('routes only confirmed Edge comments to the collector and only Chrome comments to the article socket', async () => {
+  const { commentChannel, verifyCommentOwner } = await import('../../packages/bridge/src/operations/commentRoute.js');
+  const since = '2026-01-01T00:00:00.000Z', observedAt = '2026-01-02T00:00:00.000Z';
+  const edge = { browser: 'edge' as const, accountId: '654321', since };
+  const chrome = { browser: 'chrome' as const, accountId: '123456', since };
+  const account = (userId: string) => ({ kind: 'account' as const,
+    identity: { userId, nickname: '合成', profileUrl: 'https://www.nowcoder.com/users/' + userId, observedAt } });
+  const edgeSocket = {}, chromeSocket = {};
+  const edgeRuntime = { route: edge, socket: edgeSocket, matches: true, connected: true };
+  const chromeRuntime = { route: chrome, socket: chromeSocket, matches: true, connected: true };
+  let live: typeof edgeRuntime | typeof chromeRuntime = edgeRuntime;
+  const read = () => live;
+  expect(commentChannel(undefined)).toBe('collector');
+  expect(commentChannel(edge)).toBe('collector');
+  expect(commentChannel(chrome)).toBe('articles');
+  const first = await verifyCommentOwner(read, async () => account('654321'));
+  expect(first.binding).toEqual({ ...edge, observedAt });
+  expect(first.current(chromeSocket)).toBe(false);
+  live = chromeRuntime;
+  expect(first.current()).toBe(false);
+  const second = await verifyCommentOwner(read, async () => account('123456'));
+  expect(second.current(chromeSocket)).toBe(true);
+  live = { ...chromeRuntime, route: { ...chrome, since: observedAt } };
+  expect(second.current()).toBe(false);
+  live = { ...chromeRuntime, socket: {} };
+  expect(second.current()).toBe(false);
+  live = chromeRuntime;
+  await expect(verifyCommentOwner(read, async () => account('654321'))).rejects.toMatchObject({ code: 'COMMENT_ACCOUNT_MISMATCH' });
+  await expect(verifyCommentOwner(read, async () => { live = edgeRuntime; return account('123456'); })).rejects.toMatchObject({ code: 'COMMENT_ROUTE_CHANGED' });
+  await expect(verifyCommentOwner(() => ({ ...edgeRuntime, route: undefined }), async () => account('654321'))).rejects.toMatchObject({ code: 'COMMENT_OWNER_UNVERIFIED' });
+  await expect(verifyCommentOwner(read, async () => ({ kind: 'attention', code: 'VERIFICATION_REQUIRED', message: '验证', submission: 'not_attempted' }))).rejects.toMatchObject({ code: 'VERIFICATION_REQUIRED' });
+});
