@@ -3,13 +3,30 @@ import { mkdtemp, mkdir, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 // @ts-expect-error isolated operator CLI module
-import { validateCandidate, sourceIdentities, legacyReservations, runReviewTick, hashText, loadSkillBundle, readApprovedQueue, validateHandoff } from '../../scripts/nowcoder-review-queue.mjs';
+import { slotFor, reviewAccount, validateCandidate, sourceIdentities, legacyReservations, runReviewTick, hashText, loadSkillBundle, readApprovedQueue, validateHandoff } from '../../scripts/nowcoder-review-queue.mjs';
 const url='https://www.nowcoder.com/discuss/123456';
 const facts='合成RRF练习：两个检索列表均命中文档B。';
-const base=()=>({schemaVersion:1,kind:'practice',sourceUrl:url,aliases:['https://font-end-journey-resources.oss-cn-hangzhou.aliyuncs.com/interview/example.md'],material:facts,materialSha256:hashText(facts),sourceReceiptSha256:'a'.repeat(64),approvedForModel:true,sourceReview:'verified_public',scope:'non_promotional',title:'RRF 排名练习'});
+const base=()=>({schemaVersion:1,kind:'discussion',sourceUrl:url,aliases:['https://font-end-journey-resources.oss-cn-hangzhou.aliyuncs.com/interview/example.md'],material:facts,materialSha256:hashText(facts),sourceReceiptSha256:'a'.repeat(64),approvedForModel:true,sourceReview:'verified_public',scope:'non_promotional',title:'RRF 排名练习'});
 const ledger=()=>({commentsState:{schemaVersion:1,inflight:null,excluded:{}},articlesState:{schemaVersion:1,inflight:null,used:[]},operations:[],articles:[]});
-const bundle=()=>({paths:[{name:'guardrails',sha256:'b'.repeat(64)},{name:'nowcoder-practice-article',sha256:'c'.repeat(64)}],text:'本机approved skill exact actual fixture text'});
+const bundle=()=>({paths:[{name:'guardrails',sha256:'b'.repeat(64)},{name:'nowcoder-discussion',sha256:'c'.repeat(64)}],text:'本机approved skill exact actual fixture text'});
 describe('review-only queue',()=>{
+ it('uses the existing Shanghai windows and one fixed role per day without fallback',()=>{
+   for (const [date,browser,accountId] of [['2026-12-27','edge','154061340'],['2026-12-28','edge','154061340'],['2026-12-29','chrome','544222414'],['2026-12-30','edge','154061340']]) {
+     const morning=slotFor(new Date(date+'T03:15:00Z')),evening=slotFor(new Date(date+'T10:45:00Z'));
+     expect(morning).toEqual({kind:'comments',slot:date+'-am'});
+     expect(reviewAccount(morning.kind,morning.slot)).toEqual({browser,accountId});
+     expect(reviewAccount(evening.kind,evening.slot)).toEqual({browser:'chrome',accountId:'544222414'});
+     expect(slotFor(new Date(date+'T03:35:00Z'))).toBeNull();
+     expect(slotFor(new Date(date+'T11:05:00Z'))).toBeNull();
+   }
+ });
+ it.each(['practice','question-set'])('excludes archived %s from scheduling and handoff',async kind=>{
+   const root=await mkdtemp(join(tmpdir(),'review-scope-'));
+   const x={...base(),kind,sourceNote:'原序',questionGroups:['原第1组：题目']};
+   const result=await runReviewTick({root,kind:'articles',slot:'2026-12-28-pm',candidates:[x],legacy:ledger(),loadSkills:async()=>{throw Error('must not load')}});
+   expect(result).toMatchObject({state:'no_eligible',canPublish:false});
+   expect(()=>validateHandoff({attempt:{},candidate:x})).toThrow('outside approved scope');
+ });
  it('keeps one canonical identity across tracking variants and accounts',()=>expect(sourceIdentities({...base(),sourceUrl:url+'/?utm_source=x#x'})).toEqual(sourceIdentities(base())));
  it.each(['unknownKind','badHash','notApproved','promotion','wrongAccount','missingAlias','untrustedOrigin'])('fails closed before model on %s',mode=>{
    const x=base() as Record<string,unknown>;
@@ -65,9 +82,9 @@ describe('review-only queue',()=>{
    const home=await mkdtemp(join(tmpdir(),'review-skills-')),repoRoot=join(home,'repo'),specs=[['router','.codex/skills/journeys-public-content/SKILL.md'],['routes','.codex/skills/journeys-public-content/references/routes.md'],['guardrails','.codex/skills/ops-writing-guardrails/SKILL.md'],['hot-evidence','.codex/skills/ops-writing-guardrails/references/hot-post-evidence.md'],['canonical','repo/.codex/skills/data-collector-delivery/SKILL.md'],['nowcoder-practice-article','.codex/skills/nowcoder-practice-article/SKILL.md'],...['nowcoder-hot-writing','nowcoder-voice','nowcoder-ai-smell','nowcoder-articles'].map(n=>[n,'repo/.codex/skills/data-collector-delivery/references/'+n+'.md']),['knowledge-writing','.codex/skills/generate-knowledge-docs/SKILL.md']];
    const pins:Record<string,string>={};
    for(const [name,rel] of specs){const path=join(home,rel!);await mkdir(path.slice(0,path.lastIndexOf('/')),{recursive:true});const raw='actual fixture '+name;await writeFile(path,raw);pins[name!]=hashText(raw);}
-   const actual=await loadSkillBundle(base(),{home,repoRoot,pins});
+   const actual=await loadSkillBundle({...base(),kind:'practice'},{home,repoRoot,pins});
    expect(actual.text).toContain('actual fixture nowcoder-practice-article');expect(actual.paths).toHaveLength(11);
-   await writeFile(join(home,specs[5]![1]!),'changed skill');await expect(loadSkillBundle(base(),{home,repoRoot,pins})).rejects.toThrow('skill approval pin mismatch');
+   await writeFile(join(home,specs[5]![1]!),'changed skill');await expect(loadSkillBundle({...base(),kind:'practice'},{home,repoRoot,pins})).rejects.toThrow('skill approval pin mismatch');
  });
 
  it('locks original question groups and source note, model may only write the intro',async()=>{
