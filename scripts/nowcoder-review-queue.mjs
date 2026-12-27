@@ -255,13 +255,14 @@ export async function agy(prompt,home){
 }
 const approvedKind=x=>['reply','discussion','interview'].includes(x.kind);
 export function reviewAccount(kind,slot){
-  // Keep historical assignments intact. No second role in the same slot, even on failure.
-  const days=(Date.parse(slot.slice(0,10)+'T00:00:00Z')-Date.UTC(2026,11,28))/86400000;
-  return kind==='comments'&&days%2===1?roles.articles:roles[kind];
+  // The original morning slot stays Edge. A new explicit midday slot belongs exclusively to Chrome.
+  // The persisted source reservations and single cross-role lock still apply across all slots.
+  return kind==='comments'&&/^\d{4}-\d{2}-\d{2}-chrome$/u.test(slot)&&slot.slice(0,10)>='2026-12-28'?roles.articles:roles[kind];
 }
 export function slotFor(now){
   const shifted=new Date(now.getTime()+8*3600000),date=shifted.toISOString().slice(0,10),minute=shifted.getUTCHours()*60+shifted.getUTCMinutes();
   if(minute>=11*60+15&&minute<11*60+35)return {kind:'comments',slot:date+'-am'};
+  if(date>='2026-12-28'&&minute>=13*60+30&&minute<13*60+50)return {kind:'comments',slot:date+'-chrome'};
   if(minute>=18*60+45&&minute<19*60+5)return {kind:'articles',slot:date+'-pm'};
   return null;
 }

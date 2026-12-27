@@ -10,14 +10,22 @@ const base=()=>({schemaVersion:1,kind:'discussion',sourceUrl:url,aliases:['https
 const ledger=()=>({commentsState:{schemaVersion:1,inflight:null,excluded:{}},articlesState:{schemaVersion:1,inflight:null,used:[]},operations:[],articles:[]});
 const bundle=()=>({paths:[{name:'guardrails',sha256:'b'.repeat(64)},{name:'nowcoder-discussion',sha256:'c'.repeat(64)}],text:'本机approved skill exact actual fixture text'});
 describe('review-only queue',()=>{
- it('uses the existing Shanghai windows and one fixed role per day without fallback',()=>{
-   for (const [date,browser,accountId] of [['2026-12-27','edge','154061340'],['2026-12-28','edge','154061340'],['2026-12-29','chrome','544222414'],['2026-12-30','edge','154061340']]) {
-     const morning=slotFor(new Date(date+'T03:15:00Z')),evening=slotFor(new Date(date+'T10:45:00Z'));
+ it('keeps the original Shanghai slots and adds one distinct daily Chrome comment window',()=>{
+   for (const date of ['2026-12-27','2026-12-28','2026-12-29','2026-12-30']) {
+     const morning=slotFor(new Date(date+'T03:15:00Z')),midday=slotFor(new Date(date+'T05:30:00Z')),evening=slotFor(new Date(date+'T10:45:00Z'));
      expect(morning).toEqual({kind:'comments',slot:date+'-am'});
-     expect(reviewAccount(morning.kind,morning.slot)).toEqual({browser,accountId});
+     expect(reviewAccount(morning.kind,morning.slot)).toEqual({browser:'edge',accountId:'154061340'});
+     expect(evening).toEqual({kind:'articles',slot:date+'-pm'});
      expect(reviewAccount(evening.kind,evening.slot)).toEqual({browser:'chrome',accountId:'544222414'});
      expect(slotFor(new Date(date+'T03:35:00Z'))).toBeNull();
      expect(slotFor(new Date(date+'T11:05:00Z'))).toBeNull();
+     if (date<'2026-12-28') expect(midday).toBeNull(); // no retroactive slot or history reassignment
+     else {
+       expect(midday).toEqual({kind:'comments',slot:date+'-chrome'});
+       expect(reviewAccount(midday.kind,midday.slot)).toEqual({browser:'chrome',accountId:'544222414'});
+     }
+     expect(slotFor(new Date(date+'T05:29:00Z'))).toBeNull();
+     expect(slotFor(new Date(date+'T05:50:00Z'))).toBeNull();
    }
  });
  it.each(['practice','question-set'])('excludes archived %s from scheduling and handoff',async kind=>{
