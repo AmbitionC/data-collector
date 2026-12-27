@@ -264,6 +264,36 @@ describe('nowcoder collection runner', () => {
       expect(prompt).not.toContain('sensitive-parsed-receipt');
     });
 
+  it.each(['ok','hint-off','freeze','closeout','source','ledger','history','native','content','technical','head','run','round','flags','mode','approval','history-path'])(
+    'recognizes the observed frozen partial closeout shape without generic discovery (%s)', async fault => {
+      const stateFile=join(home,'state.json'), dir=join(home,'2026-12-27/session-2100'); mkdirSync(dir,{recursive:true});
+      const ref=(name:string,value:unknown)=>{const path=join(dir,name),raw=JSON.stringify(value);writeFileSync(path,raw);return {path,sha256:createHash('sha256').update(raw).digest('hex')};};
+      const baseCommit='a'.repeat(40),headSha='b'.repeat(40),publicationDigest='c'.repeat(64),runId='test-original-run',sourceId='abc123def456',idempotencyKey='test-original-key',day='2026-12-27',session='2100';
+      const pr={number:333,state:'OPEN',isDraft:true,headSha};
+      const questionLedger=ref('ledger.json',{privateNote:'DO_NOT_PRINT_PRIVATE_LEDGER'}),processingManifest=ref('processing.json',{}), historyPrepared=ref('history400.json',{}),historyPublishedAuthoritativeUnchanged=ref('history399.json',{}),verification=ref('verification.json',{});
+      const sourceReview=ref('source.json',{status:'approved',runId,sourceId}),nativeTerminal=ref('native.json',{run:{id:runId,status:'completed',deliveryIds:[sourceId]}}), sourceEvidence={...ref('raw-source.json',{privateNote:'DO_NOT_PRINT_PRIVATE_SOURCE'}),sourceId};
+      const freeze=ref('freeze.json',{baseCommit,reviewedHeadSha:headSha,publicationDigest,history:historyPrepared,questionLedger,processingManifest,sourceReview,nativeTerminal,sourceEvidence:[sourceEvidence]});
+      const contentReviewPartial=ref('content.json',{decision:fault==='approval'?'approved':'partial',status:'PARTIAL_WRAPUP_REQUIRED',approved:false,reviewedHeadSha:headSha,reviewedBaseSha:baseCommit,publicationDigest,freeze});
+      const technicalReviewPartial=ref('technical.json',{decision:'not_approved',status:'partial_wrap_up',candidateCommit:headSha,baseCommit,publicationDigest,freeze});
+      const closeout=ref('closeout.json',{schemaVersion:1,kind:'collection-round-closeout',status:'closed_wrap_up_frozen_independent_review_incomplete',day,session,publications:0,endToEndCompleted:0,wrapUpObserved:true,requiresUser:false,sourceId,runId,idempotencyKey,pr,baseCommit,reviewedHeadSha:headSha,publicationDigest,freeze,sourceReview,questionLedger,processingManifest,verification,historyPrepared,historyPublishedAuthoritativeUnchanged,contentReviewPartial,technicalReviewPartial,notPerformed:['owner release intent','merge','sync']});
+      const publication={day,session,directory:dir,status:'frozen_independent_review_incomplete',stage:'frozen',runId,idempotencyKey,baseCommit,headSha,publicationDigest,freeze,publishedOrCounted:false,roundClosed:true,freezeCount:1,resume:{mode:'resume_frozen_content_review_incomplete',automatic:true,requiresUser:false},pr,requiresUser:false,contentReviewPartial,technicalReviewPartial};
+      const round={day,session,directory:dir,status:'closed_wrap_up_frozen_independent_review_incomplete',publications:0,completed:0,roundClosed:true,processingManifest,closeout};
+      const tamper:Record<string,{path:string}>= {freeze,closeout,source:sourceReview,ledger:questionLedger,history:historyPrepared,native:nativeTerminal,content:contentReviewPartial,technical:technicalReviewPartial};
+      if(tamper[fault])writeFileSync(tamper[fault].path,'changed');
+      if(fault==='head')publication.headSha='d'.repeat(40);
+      if(fault==='run')publication.runId='wrong-run';
+      if(fault==='round')round.status='wrong-round';
+      if(fault==='flags')publication.publishedOrCounted=true;
+      if(fault==='mode')publication.resume.mode='discover';
+      writeFileSync(stateFile,JSON.stringify({activeCollectionPublication:publication,collectionRound:round,sourceHistoryPath:fault==='history-path'?historyPrepared.path:historyPublishedAuthoritativeUnchanged.path}));
+      const capture=join(home,'prompt.txt');codex(`fs.writeFileSync(${JSON.stringify(capture)}, fs.readFileSync(0,'utf8')); process.exitCode=0;`);
+      const {code,entry}=await run({NOWCODER_COLLECTION_STATE_FILE:stateFile,NOWCODER_COLLECTION_RETRY_MS:'0,0',...(fault==='hint-off'?{NOWCODER_COLLECTION_CHECKPOINT_HINT:'off'}:{})});
+      if(fault!=='ok'&&fault!=='hint-off'){
+        expect(code).toBe(1);expect(entry).toMatchObject({outcome:'failed',tokens:0,retryable:false,attempt:0});expect(existsSync(capture)).toBe(false);expect(existsSync(join(root,'collection.lock'))).toBe(false);return;
+      }
+      expect(code).toBe(0);const prompt=readFileSync(capture,'utf8');expect(prompt).toContain('"mode":"resume_frozen_content_review_incomplete"');expect(prompt).toContain('"checkpointSchema":"observed_frozen_partial_closeout_v1"');expect(prompt).toContain('"technicalDecision":"not_approved"');expect(prompt).toContain('"contentDecision":"partial"');expect(prompt).toContain('不得新建 preview、native run');expect(prompt).not.toContain('DO_NOT_PRINT_PRIVATE_LEDGER');expect(prompt).not.toContain('DO_NOT_PRINT_PRIVATE_SOURCE');
+    });
+
   it('does not spawn a worker if the required collection prompt disappears', async () => {
     rmSync(join(root, 'collection.prompt.md'));
     codex('process.exit(0);');
