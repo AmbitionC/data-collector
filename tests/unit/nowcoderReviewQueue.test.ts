@@ -147,3 +147,46 @@ describe('review-only queue',()=>{
  });
 
 });
+
+describe('source-free original article with an existing plugin receipt',()=>{
+ const recorded=()=>{
+   const content={title:'合成练习',body:'用两个列表验证一次计算',browser:'chrome',accountId:'544222414',provenance:'personal',sourceUrls:[]};
+   const contentHash=hashText(JSON.stringify(content)), observedAt='2026-01-01T12:00:00.000Z';
+   const receipt={url:'https://www.nowcoder.com/discuss/314159',title:content.title,body:content.body,accountId:content.accountId,observedAt};
+   return {schemaVersion:1,id:'article-abc123456789',...content,contentHash,status:'published',
+     preview:{identity:{userId:content.accountId,profileUrl:'https://www.nowcoder.com/users/'+content.accountId},contentHash},
+     receipt,publicationAttempts:[{state:'published',postUrl:receipt.url,evidence:'observed',draftHash:contentHash}]};
+ };
+ it('keeps the actual post URL and original text reserved without inventing a source or changing the ledger',()=>{
+   const a=recorded(),before=JSON.stringify(a);
+   const r=legacyReservations({...ledger(),articles:[a]});
+   expect(r.urls).toEqual([a.receipt.url]);
+   expect(r.publishedTexts).toEqual([{title:a.title,body:a.body}]);
+   expect(JSON.stringify(a)).toBe(before);
+ });
+ it.each(['absent','compiled','draft','wrongAccount','otherBrowser','wrongPreview','missingReceipt','wrongAuthor','changedBody','wrongUrl',
+   'badHash','staleDraft','noAttempt','uncertain','notObserved','extraAttempt','tamperedText','badReceiptTime'])('refuses missing or conflicting evidence: %s',mode=>{
+   const a=recorded(),p=a.publicationAttempts[0]!;
+   switch(mode){
+     case 'absent': Reflect.deleteProperty(a,'sourceUrls');break;
+     case 'compiled': a.provenance='compiled';break;
+     case 'draft': a.status='draft';break;
+     case 'wrongAccount': a.accountId='654321';break;
+     case 'otherBrowser': a.browser='edge';break;
+     case 'wrongPreview': a.preview.identity.userId='654321';break;
+     case 'missingReceipt': Reflect.deleteProperty(a,'receipt');break;
+     case 'wrongAuthor': a.receipt.accountId='654321';break;
+     case 'changedBody': a.receipt.body+='增补';break;
+     case 'wrongUrl': p.postUrl=a.receipt.url='https://example.net/discuss/314159';break;
+     case 'badHash': a.contentHash='0'.repeat(64);break;
+     case 'staleDraft': p.draftHash='0'.repeat(64);break;
+     case 'noAttempt': a.publicationAttempts=[];break;
+     case 'uncertain': p.state='uncertain';break;
+     case 'notObserved': p.evidence='manual';break;
+     case 'extraAttempt': a.publicationAttempts.push({...p,state:'dispatching'});break;
+     case 'tamperedText': a.body=a.receipt.body='未经复核的不同内容';break;
+     case 'badReceiptTime': a.receipt.observedAt='unknown';break;
+   }
+   expect(()=>legacyReservations({...ledger(),articles:[a]})).toThrow('invalid articles ledger');
+ });
+});

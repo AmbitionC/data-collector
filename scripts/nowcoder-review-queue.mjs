@@ -34,6 +34,22 @@ export function validateCandidate(x){
   if(/(?:https?:\/\/|[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|(?<!\d)1[3-9]\d{9}(?!\d)|\/Users\/|身份证号|微信号)/iu.test([x.material,x.title,x.sourceNote??'',...(x.questionGroups??[])].join('\n')))reject('material contains private or link markers');
   return x;
 }
+// The original article store permits personal writing with no external source URLs.
+// Accept only an already observed, owner-bound receipt for reservation. This never creates a candidate.
+function recordedOriginal(a){
+  const {title,body,browser,accountId,provenance,sourceUrls,preview,receipt,publicationAttempts}=a;
+  if(a.schemaVersion!==1||!/^article-[a-f0-9]{12}$/u.test(a.id)||a.status!=='published'||provenance!=='personal'
+    ||browser!==roles.articles.browser||accountId!==roles.articles.accountId||!text(title,100)||!text(body,24000)
+    ||!object(receipt)||receipt.accountId!==accountId||!Number.isFinite(Date.parse(receipt.observedAt))
+    ||!/^https:\/\/www\.nowcoder\.com\/(?:discuss\/\d+|feed\/main\/detail\/[a-z0-9]+)$/iu.test(receipt.url)
+    ||preview?.identity?.userId!==accountId||preview.identity.profileUrl!=='https://www.nowcoder.com/users/'+accountId
+    ||publicationAttempts?.length!==1)return false;
+  const digest=hashText(JSON.stringify({title,body,browser,accountId,provenance,sourceUrls}));
+  const p=publicationAttempts[0],normalize=t=>t.replace(/[\u200b-\u200d\ufeff]/gu,'').normalize('NFKC').replace(/\s+/gu,' ').trim();
+  return a.contentHash===digest&&preview.contentHash===digest&&p?.draftHash===digest
+    &&p.state==='published'&&p.evidence==='observed'&&p.postUrl===receipt.url
+    &&text(receipt.title,100)&&text(receipt.body,24000)&&normalize(receipt.title)===normalize(title)&&normalize(receipt.body)===normalize(body);
+}
 export function legacyReservations(l){
   if(!object(l)||l.commentsState?.schemaVersion!==1||l.articlesState?.schemaVersion!==1||l.commentsState.inflight!==null||l.articlesState.inflight!==null
     ||!object(l.commentsState.excluded)||!Array.isArray(l.articlesState.used)||!Array.isArray(l.operations)||!Array.isArray(l.articles))reject('legacy reservation history unavailable or inflight');
@@ -46,7 +62,8 @@ export function legacyReservations(l){
     if(e.status!=='queued'||(e.publicationAttempts??[]).some(a=>['published','dispatching','uncertain'].includes(a.state))){add(e.canonicalUrl);ids.add(e.sourceId);}
   }
   for(const a of l.articles){
-    if(!object(a)||!Array.isArray(a.sourceUrls)||!a.sourceUrls.length||!Array.isArray(a.publicationAttempts??[])||!['draft','published'].includes(a.status))reject('invalid articles ledger');
+    if(!object(a)||!Array.isArray(a.sourceUrls)||!Array.isArray(a.publicationAttempts??[])||!['draft','published'].includes(a.status)
+      ||(!a.sourceUrls.length&&!recordedOriginal(a)))reject('invalid articles ledger');
     for(const u of a.sourceUrls)add(u); // draft already reserved too
     if(typeof a.title==='string'&&typeof a.body==='string')publishedTexts.push({title:a.title,body:a.body});
     for(const p of a.publicationAttempts??[])if(p.postUrl)add(p.postUrl);
