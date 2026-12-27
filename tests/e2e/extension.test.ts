@@ -286,10 +286,15 @@ async function clickSidePanel(page: Page, selector: string): Promise<void> {
 }
 
 /** 起本机 Bridge + 装好扩展的浏览器（两个用例共用同一套真实链路）。 */
-async function startStack(): Promise<{ libraryRoot: string }> {
+async function startStack(commentOwner?: string): Promise<{ libraryRoot: string }> {
   const libraryRoot = await temporaryDirectories.create('data-collector-e2e-');
   const configDir = join(libraryRoot, '.config');
   await mkdir(configDir, { recursive: true });
+  if (commentOwner) {
+    const routeDir = join(configDir, 'nowcoder-autopilot');
+    await mkdir(routeDir, { recursive: true });
+    await writeFile(join(routeDir, 'comments.route.json'), JSON.stringify({ browser: 'edge', accountId: commentOwner, since: '2026-01-01T00:00:00.000Z' }));
+  }
   // E2E 必须与开发机上恰好存在的内置仓库解耦，否则分类会被本机 life-teachers 配置改写。
   await writeFile(
     join(configDir, 'sinks.json'),
@@ -332,6 +337,7 @@ async function startStack(): Promise<{ libraryRoot: string }> {
     waitForInitialPage: usesExtensionCli,
     // 容器/CI 无用户命名空间沙箱，需显式关闭沙箱；本地测试仅加载受信任 fixture。
     args: [
+      ...(commentOwner ? ['--user-agent=Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36 Edg/142.0.0.0'] : []),
       '--no-sandbox',
       '--disable-setuid-sandbox',
       '--disable-dev-shm-usage',
@@ -455,7 +461,8 @@ describe('built Chrome extension', () => {
     { loseResult: false, unknownTotal: true, expireBeforeClick: false },
     { loseResult: false, unknownTotal: false, expireBeforeClick: true },
   ])('executes packaged workflow once with result loss=$loseResult, unknown total=$unknownTotal, expired=$expireBeforeClick', async ({ loseResult, unknownTotal, expireBeforeClick }) => {
-    const { libraryRoot } = await startStack();
+    const owner = '123456', profileUrl = `https://www.nowcoder.com/users/${owner}`;
+    const { libraryRoot } = await startStack(owner);
     const url = 'https://www.nowcoder.com/discuss/123456', sourceId = stableContentId(url);
     const store = new NowcoderOperationsStore(join(libraryRoot, '.config', 'nowcoder-operations'), libraryRoot);
     const fixture = '<html><body><h1>求 Agent 学习方向</h1><div class="feed-content-text">学过 LangGraph，想做一个能用的项目</div><div class="comment-title">全部评论(0)</div><div class="composer"><div id="nc-e-textarea-1" contenteditable="true"><p><br></p></div><button disabled>评论</button></div><script>const editor=document.querySelector("#nc-e-textarea-1"),button=document.querySelector("button");let model="";editor.addEventListener("beforeinput",event=>{if(event.inputType!=="insertText")return;event.preventDefault();model=event.data||"";editor.textContent=model;button.disabled=!model.trim();});button.onclick=()=>{const box=document.createElement("div");box.className="comment-box";const body=document.createElement("div");body.className="comment-content-box";body.textContent=model;const link=document.createElement("a");link.href="/discuss/comment/987654321";link.textContent="刚刚";box.append(body,link);document.body.append(box);editor.innerHTML="<p><br></p>";document.querySelector(".comment-title").textContent="全部评论(1)";};</script></body></html>';
@@ -465,14 +472,21 @@ describe('built Chrome extension', () => {
       await serveArticleFixture(page, unknownTotal ? fixture.replace('全部评论(0)', '全部评论') : fixture, url);
       await page.goto(url, { waitUntil: 'domcontentloaded' }); pages.push(page);
     }
+    // The real packaged account probe sees an owner-only profile link in an isolated fixture tab.
+    const profileHtml = `<html><head><title>牛客网 - 找工作神器</title></head><body><a href="/profile/${owner}/account">账号设置</a><div class="profile-card"><div class="tw-text-3xl"><span>测试评论者</span></div></div><div>发布(0)</div><div>暂无内容</div></body></html>`;
+    const ownerPage = await browser!.newPage();
+    await serveArticleFixture(ownerPage, profileHtml, profileUrl); await ownerPage.goto(profileUrl);
     const { worker } = await sidePanelFor(pages[0]!);
     // Only tab creation is substituted: three preloaded fixture pages represent collection,
     // context and publication. The packaged ordinary extractor/job protocol/raw proof,
     // isolated-world page runner/editor, authenticated RPC and owned-tab cleanup remain real.
-    await worker.evaluate(async ({ targetUrl, loseResult, expireBeforeClick }) => {
+    await worker.evaluate(async ({ targetUrl, profileUrl, loseResult, expireBeforeClick }) => {
       const matches = (await chrome.tabs.query({ url: targetUrl })).sort((a, b) => a.id! - b.id!);
       const queue = matches.slice(1).map(tab => tab.id!);
+      const ownerTab = (await chrome.tabs.query({ url: profileUrl }))[0]!.id!;
+      let ownerOpened = false;
       chrome.tabs.create = (async input => {
+        if (input.url === profileUrl && input.active === false && !ownerOpened) { ownerOpened = true; return chrome.tabs.update(ownerTab, { active: false }); }
         if (input.url !== targetUrl || input.active !== false || !queue.length) throw new Error('Unexpected E2E owned tab');
         return chrome.tabs.update(queue.shift()!, { active: false });
       }) as typeof chrome.tabs.create;
@@ -490,7 +504,7 @@ describe('built Chrome extension', () => {
           return result;
         }) as typeof chrome.scripting.executeScript;
       }
-    }, { targetUrl: url, loseResult, expireBeforeClick });
+    }, { targetUrl: url, profileUrl, loseResult, expireBeforeClick });
     let token = '';
     for (let i = 0; i < 50 && !token; i++) {
       token = await worker.evaluate(async () => String((await chrome.storage.local.get('bridgeToken')).bridgeToken ?? ''));
@@ -543,6 +557,8 @@ describe('built Chrome extension', () => {
     const entry = (await store.get(`ops-${sourceId}`))!;
     if (!needsAttention) expect(entry.status).toBe('replied');
     expect(entry.publicationAttempts).toHaveLength(1);
+    expect(entry.publicationAttempts![0]!.commentAccount).toMatchObject({ browser: 'edge', accountId: owner });
+    expect(ownerPage.isClosed()).toBe(true);
     expect(pages[0]!.isClosed()).toBe(false);
     expect(await pages[0]!.evaluate(() => document.querySelector('.feed-content-text')!.textContent)).toBe('学过 LangGraph，想做一个能用的项目');
     expect(pages.slice(1, 3).every(page => page.isClosed())).toBe(true);
