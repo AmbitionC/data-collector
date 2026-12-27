@@ -704,6 +704,9 @@ export async function startBridge(options: StartBridgeOptions = {}): Promise<Bri
     return pacer;
   };
   let directedService: NowcoderDirectedService | undefined;
+  // Preserve the healthy service's existing authority; degraded startup has no service,
+  // so retain the durable store's actual active state rather than reporting false.
+  const hasActiveDirectedRun = (): boolean => directedService?.hasActiveRun() ?? directedStore?.hasActiveRun() ?? false;
   let directedSelection: NowcoderDirectedSelectionCoordinator | undefined;
   const notifyJobTerminal = async (
     job: JobRecord,
@@ -752,7 +755,7 @@ export async function startBridge(options: StartBridgeOptions = {}): Promise<Bri
     const current = commentRuntime();
     return { socket: current.socket, capabilities: current.capabilities,
       ready: !closing && !updateCheckInFlight && !restartPending && current.connected && current.matches
-        && !(directedStore?.hasActiveRun() ?? false)
+        && !(hasActiveDirectedRun())
         && !(current.socket === articleSocket && (articlesActivity.busy || articleTransport.busy || outreachBusy())) };
   });
   const operationsActivity = new NowcoderOperationsActivity(operations, operationsTransport, options.fetch ?? fetch, publishingControl, async () => {
@@ -844,7 +847,7 @@ export async function startBridge(options: StartBridgeOptions = {}): Promise<Bri
    */
   // A frozen fixed-plan parent is not an idle update window, but healthy fixed-plan
   // update/restart semantics remain unchanged.
-  const hasUpdateBlockingRun = (): boolean => (directedStore?.hasActiveRun() ?? false)
+  const hasUpdateBlockingRun = (): boolean => (hasActiveDirectedRun())
     || (!candidateIndex && (planStore?.active('nowcoder-agent-market').length ?? 0) > 0);
   const maybeRestart = (): void => {
     if (closing || !restartPending) return;
@@ -2141,7 +2144,7 @@ export async function startBridge(options: StartBridgeOptions = {}): Promise<Bri
         ...(extensionReady && extensionSocket && extensionRuntime.get(extensionSocket)?.browserFamily ? { primaryBrowser: extensionRuntime.get(extensionSocket)!.browserFamily } : {}),
         trustedExtensionId: TRUSTED_EXTENSION_ID,
         extensionConnected: extensionReady && extensionSocket?.readyState === WebSocket.OPEN,
-        directedRunActive: directedStore?.hasActiveRun() ?? false,
+        directedRunActive: hasActiveDirectedRun(),
         ...(extensionReady && extensionVersion ? { extensionVersion } : {}),
         ...(extensionReady && extensionBuildId ? { extensionBuildId } : {}),
         ...(extensionReady && extensionSocket ? {
@@ -2194,7 +2197,7 @@ export async function startBridge(options: StartBridgeOptions = {}): Promise<Bri
           supported: comments.capabilities.includes(NOWCODER_BROWSER_OPERATIONS_CAPABILITY),
           buildMatches: extensionMatchesArtifact() && comments.matches, updating: updateCheckInFlight || restartPending || closing,
           busy: externalOperations > 0 || operationsWorkflow.busy || operationsActivity.busy || operationsTransport.busy
-            || articlesActivity.busy || articleTransport.busy || (directedStore?.hasActiveRun() ?? false)
+            || articlesActivity.busy || articleTransport.busy || (hasActiveDirectedRun())
             || (planStore?.active().length ?? 0) > 0 || jobs.list().some(job => ['queued', 'dispatched', 'collecting'].includes(job.status)),
         } }));
       } catch (error) {
@@ -2207,7 +2210,7 @@ export async function startBridge(options: StartBridgeOptions = {}): Promise<Bri
       const raw = z.record(z.string(), z.unknown()).parse(await readJson(request));
       const { send, ...manifest } = raw;
       const input = { request: workflowRequestSchema.parse(manifest), send: z.literal(true).optional().parse(send) };
-      if (externalOperations > 0 || (!operationsWorkflow.busy && (operationsActivity.busy || operationsTransport.busy || updateCheckInFlight || restartPending || closing || (directedStore?.hasActiveRun() ?? false) || (planStore?.active().length ?? 0) > 0 || jobs.list().some(job => ['queued', 'dispatched', 'collecting'].includes(job.status))))) throw new HttpError(409, 'WORKFLOW_BUSY', '采集、更新或牛客操作正在执行');
+      if (externalOperations > 0 || (!operationsWorkflow.busy && (operationsActivity.busy || operationsTransport.busy || updateCheckInFlight || restartPending || closing || (hasActiveDirectedRun()) || (planStore?.active().length ?? 0) > 0 || jobs.list().some(job => ['queued', 'dispatched', 'collecting'].includes(job.status))))) throw new HttpError(409, 'WORKFLOW_BUSY', '采集、更新或牛客操作正在执行');
       return sendJson(response, 202, await operationsWorkflow.start(input.request, input.send === true));
     }
     const workflowMatch = requestUrl.pathname.match(/^\/v1\/nowcoder\/operations\/workflow\/([a-zA-Z0-9_-]{12,100})(\/stats)?$/u);
@@ -2482,7 +2485,7 @@ export async function startBridge(options: StartBridgeOptions = {}): Promise<Bri
       }
       return sendJson(response, 200, {
         ...collectionPlans.status(),
-        directedRunActive: directedStore?.hasActiveRun() ?? false,
+        directedRunActive: hasActiveDirectedRun(),
       });
     }
     if ((request.method === 'GET' || request.method === 'PUT') && requestUrl.pathname === '/v1/plans/nowcoder-schedule') {
