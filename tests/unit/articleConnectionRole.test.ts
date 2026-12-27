@@ -198,3 +198,30 @@ describe('extension article connection role', () => {
     expect(runtime.connection.busy).toBe(false);
   });
 });
+
+it('allows only the owner check on the Edge collector, without granting the article role', async () => {
+  const runtime = await setup('collector', true, 'edge'), socket = runtime.sockets[0]!;
+  const visited: unknown[] = [];
+  runtime.connection.onOperations(async () => { throw Error('no post or context action'); });
+  runtime.connection.setArticleHandler(async action => {
+    visited.push(action);
+    return { kind: 'account', identity: { userId: '654321', nickname: '合成', profileUrl: 'https://www.nowcoder.com/users/654321', observedAt: new Date().toISOString() } };
+  });
+  socket.receive('article.execute', 'forbidden', publish);
+  socket.receive('operations.execute', 'injected', { ...publish, kind: 'comment-account' });
+  socket.receive('operations.execute', 'owner-only', { kind: 'comment-account', expectedAccountId: '654321' });
+  await vi.waitFor(() => expect(socket.sent.find(m => m.requestId === 'owner-only')).toMatchObject({
+    type: 'operations.result', payload: { kind: 'account', identity: { userId: '654321' } },
+  }));
+  expect(visited).toEqual([{ kind: 'account', expectedAccountId: '654321' }]);
+  expect((socket.sent[0]!.payload as { capabilities: string[] }).capabilities).not.toContain(NOWCODER_ARTICLE_CAPABILITY);
+  expect(runtime.connection.busy).toBe(false);
+});
+it.each(['chrome', 'edge'] as const)('does not allow the collector-only owner probe on an article socket (%s)', async browser => {
+  const runtime = await setup('articles', true, browser), socket = runtime.sockets[0]!;
+  let probes = 0;
+  runtime.connection.setArticleHandler(async () => { probes++; return attention; });
+  socket.receive('operations.execute', 'wrong-role', { kind: 'comment-account', expectedAccountId: '654321' });
+  await new Promise(resolve => setTimeout(resolve, 5));
+  expect(probes).toBe(0);
+});

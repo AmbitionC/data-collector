@@ -199,3 +199,171 @@ it('fences simultaneous comment and article promotion even with shared capacity,
   expect((await articles.get(a.id))?.publicationAttempts ?? []).toHaveLength(0);
   expect((await publishingControl.status()).domainBudget).toMatchObject({ counted: 16, withDomain: 0, allowNext: true });
 });
+
+const assigned = { browser: 'chrome' as const, accountId: '123456', since: '2026-01-01T00:00:00.000Z' };
+const binding = { ...assigned, observedAt: '2026-03-12T08:00:00.000Z' };
+const receiptFor = (url: string, text: string) => ({ kind: 'published' as const,
+  receipt: { sourceUrl: url, text, url: 'https://www.nowcoder.com/discuss/comment/883344', observedAt: new Date().toISOString() } });
+it('retains an owner confirmed by the transport across reopening, changing the route, and inspecting the original key', async () => {
+  const { createNowcoderPublishingStores } = await import('../../packages/bridge/src/operations/publishingStores.js');
+  const c = await fixture(), a = await c.seed(234566);
+  await rename(join(c.root, 'ops'), join(c.root, 'nowcoder-operations'));
+  await mkdir(join(c.root, 'nowcoder-autopilot'));
+  const path = join(c.root, 'nowcoder-autopilot', 'comments.route.json');
+  await writeFile(path, JSON.stringify(assigned));
+  const reopen = () => createNowcoderPublishingStores({ configDir: c.root, libraryRoot: c.root });
+  const live = reopen();
+  let clicks = 0;
+  const activity = new NowcoderOperationsActivity(live.operations, { assertAvailable() {}, async execute() {
+    clicks++; return receiptFor(a.url, a.entry.drafts!.primary);
+  } }, fetch, live.publishingControl, async () => ({ binding, current: () => true }));
+  await expect(activity.publish(a.id, { ...a.input, commentAccount: binding })).rejects.toThrow();
+  await activity.publish(a.id, a.input);
+  await writeFile(path, JSON.stringify({ ...assigned, browser: 'edge', accountId: '654321' }));
+  const reopened = reopen();
+  expect((await reopened.operations.get(a.id))?.publicationAttempts).toMatchObject([{ state: 'published', commentAccount: binding }]);
+  expect((await reopened.publishingControl.status()).domainBudget?.counted).toBe(0);
+  expect((await reopened.publishingControl.articleStatus(assigned.accountId)).domainBudget?.counted).toBe(1);
+  const offline = new NowcoderOperationsActivity(reopened.operations, { assertAvailable() { throw Error('no live connection'); },
+    async execute() { throw Error('no replay'); } }, fetch, reopened.publishingControl, async () => { throw Error('no new probe'); });
+  await expect(offline.publish(a.id, a.input)).resolves.toMatchObject({ publication: { state: 'published', commentAccount: binding } });
+  await expect(activity.publish(a.id, { ...a.input, key: 'other-account-new-key' })).rejects.toMatchObject({ code: 'OPERATIONS_UNRESOLVED' });
+  expect(clicks).toBe(1);
+});
+it('refuses a changed route inside admission without journaling', async () => {
+  const c = await fixture(), a = await c.seed(234565);
+  let current = true;
+  const store = new NowcoderOperationsStore(join(c.root, 'ops'), c.root, { beforePublication: async () => { current = false; } });
+  const activity = new NowcoderOperationsActivity(store, { assertAvailable() {}, execute: async () => receiptFor(a.url, a.entry.drafts!.primary) },
+    fetch, c.control, async () => ({ binding, current: () => current }));
+  await expect(activity.publish(a.id, a.input)).rejects.toMatchObject({ code: 'COMMENT_ROUTE_CHANGED' });
+  expect((await store.get(a.id))?.publicationAttempts ?? []).toHaveLength(0);
+});
+it('rejects a changed route after durable admission, consumes the attempt and never submits', async () => {
+  const c = await fixture(), a = await c.seed(234564);
+  let current = true, clicks = 0;
+  const store = new NowcoderOperationsStore(join(c.root, 'ops'), c.root, { afterPublication: async () => { current = false; } });
+  const activity = new NowcoderOperationsActivity(store, { assertAvailable() {}, async execute() {
+    clicks++; return receiptFor(a.url, a.entry.drafts!.primary);
+  } }, fetch, c.control, async () => ({ binding, current: () => current }));
+  await expect(activity.publish(a.id, a.input)).resolves.toMatchObject({ publication: {
+    state: 'rejected', attentionCode: 'COMMENT_ROUTE_CHANGED', commentAccount: binding } });
+  expect((await c.control.status()).usage.lastHour).toBe(1);
+  expect(clicks).toBe(0);
+});
+it('refuses both accounts on a previous manual receipt with no dispatch row', async () => {
+  const c = await fixture(), a = await c.seed(234563);
+  const entry = await c.store.update(a.id, { revision: a.entry.revision, status: 'replied', replyUrl: 'https://www.nowcoder.com/discuss/comment/883343' });
+  for (const accountId of ['123456', '654321']) {
+    const activity = new NowcoderOperationsActivity(c.store, { assertAvailable() {}, execute: async () => receiptFor(a.url, a.entry.drafts!.primary) },
+      fetch, c.control, async () => ({ binding: { ...binding, accountId }, current: () => true }));
+    await expect(activity.publish(a.id, { ...a.input, revision: entry.revision, key: 'manual-duplicate-' + accountId })).rejects.toMatchObject({ code: 'OPERATIONS_UNRESOLVED' });
+  }
+  expect((await c.store.get(a.id))?.publicationAttempts ?? []).toHaveLength(0);
+});
+
+it('reserves manual replies across roles without fabricating a plugin attempt or an account', async () => {
+  const { createNowcoderPublishingStores } = await import('../../packages/bridge/src/operations/publishingStores.js');
+  const { readFile } = await import('node:fs/promises');
+  const c = await fixture(), a = await c.seed(234559);
+  const manual = await c.store.update(a.id, { revision: a.entry.revision, status: 'replied', replyUrl: 'https://www.nowcoder.com/discuss/comment/883342' });
+  await rename(join(c.root, 'ops'), join(c.root, 'nowcoder-operations'));
+  await mkdir(join(c.root, 'nowcoder-autopilot'));
+  const path = join(c.root, 'nowcoder-autopilot', 'comments.route.json');
+  const open = () => createNowcoderPublishingStores({ configDir: c.root, libraryRoot: c.root });
+  await open().publishingControl.configure({ maxPerHour: 2, maxPer24Hours: 15, minIntervalMs: 120000 });
+  const articleNext = new Date(Date.parse(manual.updatedAt) + 120000).toISOString();
+  for (const route of [assigned, { ...assigned, browser: 'edge', accountId: '654321' }]) {
+    await writeFile(path, JSON.stringify(route));
+    const { publishingControl, operations } = open();
+    const result = (await publishingControl.recoverySnapshot()).publishing;
+    expect(result.usage).toEqual({ lastHour: 0, last24Hours: 0 });
+    expect(result.manualReservations).toEqual({ lastHour: 1, last24Hours: 1 });
+    expect(result.nextAllowedAt).toBe(articleNext);
+    expect(result.domainBudget).toBeUndefined();
+    expect((await publishingControl.articleStatus()).domainBudget).toBeUndefined();
+    expect((await publishingControl.articleStatus()).nextAllowedAt).toBe(articleNext);
+    await expect(publishingControl.assertCapacity(2, true)).rejects.toMatchObject({ code: 'PUBLISH_BUDGET_EXHAUSTED' });
+    await expect(publishingControl.assertArticleCapacity()).rejects.toMatchObject({ code: 'PUBLISH_INTERVAL_REQUIRED' });
+    expect((await operations.get(a.id))?.publicationAttempts ?? []).toHaveLength(0);
+    expect((await operations.get(a.id))?.revision).toBe(manual.revision);
+  }
+  expect(JSON.parse(await readFile(join(c.root, 'nowcoder-publishing.json'), 'utf8')).knownRequestIds).toEqual([]);
+});
+
+it.each(['article', 'comment'] as const)('rejects overlapping work before the second owner probe while %s is being checked', async first => {
+  const { NowcoderArticlesActivity } = await import('../../packages/bridge/src/articles/activity.js');
+  const c = await fixture(), a = await c.seed(234558);
+  const articles = new NowcoderArticlesStore(join(c.root, 'articles'), { admission: new PublicationAdmissionQueue(),
+    beforePublication: () => c.control.assertArticleCapacity(), afterPublication: async () => { await c.control.status(); } });
+  const draft = await articles.import({ schemaVersion: 1, title: '合成练习', body: '先对照两个结果', browser: 'chrome',
+    accountId: assigned.accountId, sourceUrls: [], provenance: 'personal' });
+  const preview = await articles.savePreview(draft.id, { userId: assigned.accountId, nickname: '合成',
+    profileUrl: 'https://www.nowcoder.com/users/' + assigned.accountId, observedAt: new Date().toISOString() });
+  let resume!: () => void, entered!: () => void;
+  const hold = new Promise<void>(r => { resume = r; }), probing = new Promise<void>(r => { entered = r; });
+  const visits: string[] = [];
+  const check = async (kind: string): Promise<never> => {
+    visits.push(kind);
+    if (kind === first) { entered(); await hold; }
+    throw new Error('synthetic owner refusal');
+  };
+  const article = new NowcoderArticlesActivity(articles, { assertAvailable() {}, execute: () => check('article') }, c.control);
+  const comment = new NowcoderOperationsActivity(c.store, { assertAvailable() {}, execute: () => check('unexpected click') },
+    fetch, c.control, () => check('comment'));
+  const post = () => article.publish(draft.id, { revision: preview.revision, contentHash: preview.contentHash, browser: 'chrome',
+    accountId: assigned.accountId, send: true, key: 'only-synthetic-overlap' });
+  const reply = () => comment.publish(a.id, a.input);
+  const firstCall = first === 'article' ? post : reply, second = first === 'article' ? reply : post;
+  const pending = firstCall().catch(error => error.message);
+  await probing;
+  try { await expect(second()).rejects.toMatchObject({ code: 'PUBLISH_BUSY' }); }
+  finally { resume(); await pending; }
+  expect(visits).toEqual([first]);
+  await expect(second()).rejects.toThrow('synthetic owner refusal');
+  expect((await articles.get(draft.id))?.publicationAttempts).toHaveLength(0);
+  expect((await c.store.get(a.id))?.publicationAttempts ?? []).toHaveLength(0);
+});
+
+it.each(['verify', 'resume'] as const)('keeps the original key and owner through %s, even after a route change', async action => {
+  const c = await fixture(), a = await c.seed(213456);
+  const requestId = '12345678-1234-4234-8234-123456789019';
+  await c.store.beginPublication(a.id, a.input, requestId, { binding, current: () => true });
+  await c.store.finishPublication(a.id, a.input.key, { kind: 'attention', code: 'RECEIPT_NOT_OBSERVED',
+    submission: 'uncertain', message: '结果未知' });
+  const pause = action === 'resume' ? await c.control.pause({ sourceUrl: a.url, requestId, opportunityId: a.id,
+    key: a.input.key, browser: binding.browser, accountId: binding.accountId }) : undefined;
+  let current = true, actor = { ...binding }, reads = 0;
+  const activity = new NowcoderOperationsActivity(c.store, { assertAvailable() {}, async execute(input) {
+    if (input.kind !== 'context') throw Error('no send');
+    reads++;
+    return { kind: 'context', snapshot: { ...a.snapshot, comments: [{ url: 'https://www.nowcoder.com/discuss/comment/889991',
+      parentUrl: null, text: a.entry.drafts!.primary, images: [], isAuthor: false, likes: null }],
+      coverage: { ...a.snapshot.coverage, total: 1, observed: 1 } } };
+  } }, fetch, c.control, async () => ({ binding: actor, current: () => current }));
+  const run = () => pause ? activity.resumeVerification({ id: pause.id, verificationCompleted: true }) : activity.verify(a.id, a.input.key);
+  actor = { ...binding, accountId: '654321' };
+  await expect(run()).rejects.toMatchObject({ code: 'COMMENT_ACCOUNT_MISMATCH' });
+  actor = { ...binding, since: '2026-02-01T00:00:00.000Z' };
+  await expect(run()).rejects.toMatchObject({ code: 'COMMENT_ACCOUNT_MISMATCH' });
+  expect(reads).toBe(0);
+  actor = binding; current = false;
+  await expect(run()).rejects.toMatchObject({ code: 'COMMENT_ROUTE_CHANGED' });
+  expect((await c.store.get(a.id))?.publicationAttempts).toMatchObject([{ key: a.input.key, state: 'uncertain', commentAccount: binding }]);
+  if (pause) expect((await c.control.status()).verification?.id).toBe(pause.id);
+  current = true;
+  await expect(run()).resolves.toMatchObject({ publication: { key: a.input.key, state: 'published', commentAccount: binding } });
+  expect((await c.control.status()).verification).toBeNull();
+  expect((await c.store.get(a.id))?.publicationAttempts).toHaveLength(1);
+});
+
+it('does not let a manual URL settle a bound uncertain comment on another route', async () => {
+  const c = await fixture(), a = await c.seed(213457);
+  await c.store.beginPublication(a.id, a.input, '12345678-1234-4234-8234-123456789020', { binding, current: () => true });
+  await c.store.finishPublication(a.id, a.input.key, { kind: 'attention', code: 'RECEIPT_NOT_OBSERVED',
+    submission: 'uncertain', message: '结果未知' });
+  const pending = (await c.store.get(a.id))!;
+  await expect(c.store.update(a.id, { revision: pending.revision, status: 'replied',
+    replyUrl: 'https://www.nowcoder.com/discuss/comment/889992' })).rejects.toMatchObject({ code: 'OPERATIONS_PUBLICATION_UNRESOLVED' });
+  expect(await c.store.get(a.id)).toEqual(pending);
+});

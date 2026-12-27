@@ -25,18 +25,28 @@ const articleHasDomain = (copy: { title: string; body: string }) => hasDomain(co
 export function createNowcoderPublishingStores(config: { configDir: string; libraryRoot: string }) {
   const admission = new PublicationAdmissionQueue();
   const commentRoute = () => readCommentRoute(config.configDir);
-  const publishingControl = new NowcoderPublishingControl(join(config.configDir, 'nowcoder-publishing.json'), async () => [
-    ...(await operations.list()).flatMap(entry => (entry.publicationAttempts ?? []).map(publication => {
-      // The source, alternative and private notes do not appear in the posted comment.
-      const copy = entry.drafts?.primary;
-      const matched = copy && createHash('sha256').update(copy).digest('hex') === publication.draftHash;
-      return { opportunityId: entry.id, sourceUrl: entry.canonicalUrl, publication, hasDomain: matched ? hasDomain(copy) : undefined };
-    })),
-    ...(await articles.list()).flatMap(entry => entry.publicationAttempts.map(publication => ({
-      opportunityId: entry.id, sourceUrl: NOWCODER_ARTICLE_EDITOR_URL, publication, channel: 'article' as const,
-      browser: entry.browser, accountId: entry.accountId, hasDomain: articleHasDomain(entry.receipt ?? entry),
-    }))),
-  ], {
+  const publishingControl = new NowcoderPublishingControl(join(config.configDir, 'nowcoder-publishing.json'), async () => {
+    const comments = await operations.list();
+    // A manual receipt proves a reply by the time of the local record. It has no dispatch ID
+    // or proven account. Reserve conservatively without synthesizing a plugin click.
+    const manualReplyBounds = comments.filter(e => e.status === 'replied' && e.replyUrl
+      && !e.publicationAttempts?.some(p => p.state === 'published' && p.replyUrl === e.replyUrl)).map(e => e.updatedAt);
+    const attempts = [
+      ...comments.flatMap(entry => (entry.publicationAttempts ?? []).map(publication => {
+        // The source, alternative and private notes do not appear in the posted comment.
+        const copy = entry.drafts?.primary;
+        const matched = copy && createHash('sha256').update(copy).digest('hex') === publication.draftHash;
+        return { opportunityId: entry.id, sourceUrl: entry.canonicalUrl, publication,
+          ...(publication.commentAccount ? { browser: publication.commentAccount.browser, accountId: publication.commentAccount.accountId } : {}),
+          hasDomain: matched ? hasDomain(copy) : undefined };
+      })),
+      ...(await articles.list()).flatMap(entry => entry.publicationAttempts.map(publication => ({
+        opportunityId: entry.id, sourceUrl: NOWCODER_ARTICLE_EDITOR_URL, publication, channel: 'article' as const,
+        browser: entry.browser, accountId: entry.accountId, hasDomain: articleHasDomain(entry.receipt ?? entry),
+      }))),
+    ];
+    return { attempts, manualReplyBounds };
+  }, {
     commentRoute, articleAccountId: ARTICLE_POLICY.accountId,
     sharedAccount: () => { try { return commentRoute() !== undefined; } catch { return true; } },
   });

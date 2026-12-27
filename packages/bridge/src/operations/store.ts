@@ -13,6 +13,7 @@ import { listLibrary } from '../library/manage.js';
 import { projectOrganized } from '../library/storedDocument.js';
 import { atomicWriteText } from '../library/writer.js';
 import { HttpError } from '../server/http.js';
+import type { VerifiedCommentRoute } from './commentRoute.js';
 import type { PublicationAdmissionQueue } from './admission.js';
 
 const hash = (title: string, body: string) => createHash('sha256').update(`${title}\n${body}`).digest('hex');
@@ -135,8 +136,10 @@ export class NowcoderOperationsStore {
     return this.serialize(async () => {
       const entry = await this.get(id);
       if (!entry) throw new HttpError(404, 'OPERATIONS_NOT_FOUND', '运营记录不存在，请刷新列表');
-      const unresolved = entry.publicationAttempts?.some(attempt => attempt.state === 'dispatching' || attempt.state === 'uncertain');
-      const manualReceipt = patch.status === 'replied' && patch.replyUrl && !patch.drafts;
+      const pending = entry.publicationAttempts?.filter(attempt => attempt.state === 'dispatching' || attempt.state === 'uncertain') ?? [];
+      const unresolved = pending.length > 0;
+      // Legacy manual receipts cannot prove who sent an account-bound attempt.
+      const manualReceipt = patch.status === 'replied' && patch.replyUrl && !patch.drafts && !pending.some(a => a.commentAccount);
       if (unresolved && !manualReceipt) {
         throw new HttpError(409, 'OPERATIONS_PUBLICATION_UNRESOLVED', '发送中或结果不确定，请先核验评论，保留当前草稿');
       }
@@ -183,7 +186,7 @@ export class NowcoderOperationsStore {
     });
   }
 
-  async beginPublication(id: string, raw: unknown, requestId: string): Promise<{ entry: NowcoderOperation; publication: OperationPublication; dispatch: boolean }> {
+  async beginPublication(id: string, raw: unknown, requestId: string, owner?: VerifiedCommentRoute): Promise<{ entry: NowcoderOperation; publication: OperationPublication; dispatch: boolean }> {
     const input = operationPublishSchema.parse(raw);
     return this.serialize(() => this.admit(async () => {
       const entry = await this.get(id);
@@ -203,8 +206,9 @@ export class NowcoderOperationsStore {
       // Admission and the durable attempt share this store's global serialization.
       // Existing-key inspection above never consumes another slot.
       await this.hooks.beforePublication?.(entry);
+      if (owner && !owner.current()) throw new HttpError(409, 'COMMENT_ROUTE_CHANGED', '核验后账号或插件连接已变化，未发送');
       const now = new Date().toISOString();
-      const publication: OperationPublication = { key: input.key, requestId, draftHash, requestedRevision: input.revision, state: 'dispatching', createdAt: now, updatedAt: now };
+      const publication: OperationPublication = { ...(owner ? { commentAccount: owner.binding } : {}), key: input.key, requestId, draftHash, requestedRevision: input.revision, state: 'dispatching', createdAt: now, updatedAt: now };
       const saved = await this.save({ ...entry, publicationAttempts: [...attempts, publication], revision: entry.revision + 1, updatedAt: now });
       await this.hooks.afterPublication?.();
       return { entry: saved, publication, dispatch: true };

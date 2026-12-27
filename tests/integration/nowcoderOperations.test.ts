@@ -51,6 +51,15 @@ async function fixture(overrides: Partial<CollectedDocument> = {}, bridgeOptions
   return { root, configDir, libraryRoot, bridge, document, request, sourceId: stableContentId(url) };
 }
 
+// Publishing now requires an explicit verified owner. Model the original Edge collector channel, not an unbound socket.
+const testOwnerId = '123456';
+async function assignTestEdge(configDir: string) {
+  const routeDir = join(configDir, 'nowcoder-autopilot');
+  await mkdir(routeDir, { recursive: true });
+  await writeFile(join(routeDir, 'comments.route.json'), JSON.stringify({ browser: 'edge', accountId: testOwnerId, since: '2026-01-01T00:00:00.000Z' }));
+}
+const testOwner = () => ({ kind: 'account', identity: { userId: testOwnerId, nickname: 'Integration fixture owner', profileUrl: `https://www.nowcoder.com/users/${testOwnerId}`, observedAt: new Date().toISOString() } });
+
 describe('private Nowcoder operations workflow', () => {
   it('uses the publishing snapshot timestamp even if the quota expires before the recovery response', async () => {
     const c = await fixture(), now = Date.parse('2026-11-03T04:00:00.000Z');
@@ -93,17 +102,22 @@ describe('private Nowcoder operations workflow', () => {
 
   it('persists failure evidence in the private journal, omits stacks from stats and replays the original key read-only', async () => {
     const c = await fixture(), base = '/v1/nowcoder/operations';
+    await assignTestEdge(c.configDir);
     const entry = (await c.request('POST', base, { sourceId: c.sourceId })).body.entry;
     const socket = new WebSocket(`${c.bridge.wsUrl}?token=${token}`, { origin: `chrome-extension://${TRUSTED_EXTENSION_ID}` }); sockets.push(socket);
     await once(socket, 'open');
     const envelope = (type: string, requestId: string, payload: unknown) => JSON.stringify({ protocolVersion: 1, type, requestId, timestamp: new Date().toISOString(), payload });
-    socket.send(envelope('extension.hello', 'hello', { version: APP_VERSION, capabilities: [NOWCODER_BROWSER_OPERATIONS_CAPABILITY] }));
+    socket.send(envelope('extension.hello', 'hello', { version: APP_VERSION, capabilities: [NOWCODER_BROWSER_OPERATIONS_CAPABILITY], browserFamily: 'edge' }));
     await vi.waitFor(async () => expect((await c.request('GET', '/health')).body.extensionConnected).toBe(true));
     const actions: string[] = [], at = '2026-11-01T10:00:00.000Z';
     const failure = { stage: 'execute_script', pageStage: 'wait_receipt', occurredAt: at, clickState: 'invoked', error: { name: 'Error', message: 'execution context lost', stack: 'Error: execution context lost\n at private-script.js:10' } };
     socket.on('message', raw => {
       const message = JSON.parse(raw.toString()); if (message.type !== 'operations.execute') return;
       actions.push(message.payload.kind);
+      if (message.payload.kind === 'comment-account') {
+        expect(message.payload.expectedAccountId).toBe(testOwnerId);
+        socket.send(envelope('operations.result', message.requestId, testOwner())); return;
+      }
       socket.send(envelope('operations.result', message.requestId, message.payload.kind === 'context'
         ? { kind: 'context', snapshot: { sourceUrl: url, readAt: new Date().toISOString(), post: { title: c.document.title, body: c.document.text, images: [] }, comments: [], coverage: { total: 0, observed: 0, pagesRead: 1, hasMore: false, complete: true, limitations: [] } } }
         : { kind: 'attention', code: 'EXTENSION_OPERATION_FAILED', message: '插件页面操作中断，请核验', submission: 'uncertain', failure, diagnostics: { pageStartedAt: at, submitClickedAt: at } }));
@@ -121,7 +135,7 @@ describe('private Nowcoder operations workflow', () => {
     const persisted = JSON.parse(await readFile(join(c.configDir, 'nowcoder-operations', `${entry.id}.json`), 'utf8'));
     expect(persisted.publicationAttempts[0]).toMatchObject({ state: 'uncertain', failure, diagnostics: { submitClickedAt: at } });
     expect((await c.request('POST', `${base}/workflow`, input)).body.runId).toBe(started.runId);
-    expect(actions).toEqual(['context', 'publish']);
+    expect(actions).toEqual(['context', 'comment-account', 'publish']);
   });
 
   it('authenticates global limits, validates policy and retains historical attempts across configuration', async () => {
@@ -137,16 +151,21 @@ describe('private Nowcoder operations workflow', () => {
   });
   it('stops all operation reads after a challenge and reconciles the original attempt without another submit', async () => {
     const c = await fixture(), base = '/v1/nowcoder/operations';
+    await assignTestEdge(c.configDir);
     let entry = (await c.request('POST', base, { sourceId: c.sourceId })).body.entry;
     const socket = new WebSocket(`${c.bridge.wsUrl}?token=${token}`, { origin: `chrome-extension://${TRUSTED_EXTENSION_ID}` }); sockets.push(socket);
     await once(socket, 'open');
     const envelope = (type: string, requestId: string, payload: unknown) => JSON.stringify({ protocolVersion: 1, type, requestId, timestamp: new Date().toISOString(), payload });
-    socket.send(envelope('extension.hello', 'hello', { version: APP_VERSION, capabilities: [NOWCODER_BROWSER_OPERATIONS_CAPABILITY] }));
+    socket.send(envelope('extension.hello', 'hello', { version: APP_VERSION, capabilities: [NOWCODER_BROWSER_OPERATIONS_CAPABILITY], browserFamily: 'edge' }));
     await vi.waitFor(async () => expect((await c.request('GET', '/health')).body.extensionConnected).toBe(true));
     const actions: string[] = []; let sentText = '';
     socket.on('message', raw => {
       const message = JSON.parse(raw.toString()); if (message.type !== 'operations.execute') return;
       actions.push(message.payload.kind); const at = new Date().toISOString();
+      if (message.payload.kind === 'comment-account') {
+        expect(message.payload.expectedAccountId).toBe(testOwnerId);
+        socket.send(envelope('operations.result', message.requestId, testOwner())); return;
+      }
       if (message.payload.kind === 'publish') {
         sentText = message.payload.text;
         socket.send(envelope('operations.result', message.requestId, { kind: 'attention', code: 'VERIFICATION_REQUIRED', message: '牛客要求验证，请在保留页面完成', submission: 'uncertain', diagnostics: { pageStartedAt: at, submitClickedAt: at, verificationObservedAt: at } }));
@@ -167,22 +186,27 @@ describe('private Nowcoder operations workflow', () => {
     expect((await c.request('POST', `${path}/publish`, input)).body.publication.state).toBe('uncertain');
     const resumed = await c.request('POST', `${base}/publishing/resume`, { id: status.verification.id, verificationCompleted: true });
     expect(resumed.body).toMatchObject({ status: { verification: null, usage: { lastHour: 1 } }, publication: { state: 'published', replyUrl: 'https://www.nowcoder.com/discuss/comment/991001' } });
-    expect(actions).toEqual(['context', 'publish', 'context']);
+    expect(actions).toEqual(['context', 'comment-account', 'publish', 'comment-account', 'context']);
   });
   it('reads comments and publishes the stored draft through authenticated plugin RPC and compact CLI JSON', async () => {
     const c = await fixture(), base = '/v1/nowcoder/operations';
+    await assignTestEdge(c.configDir);
     const { entry } = (await c.request('POST', base, { sourceId: c.sourceId })).body;
     const socket = new WebSocket(`${c.bridge.wsUrl}?token=${token}`, { origin: `chrome-extension://${TRUSTED_EXTENSION_ID}` });
     sockets.push(socket);
     await new Promise<void>((resolve, reject) => { socket.once('open', resolve); socket.once('error', reject); });
     const envelope = (type: string, requestId: string, payload: unknown) => JSON.stringify({ protocolVersion: 1, type, requestId, timestamp: new Date().toISOString(), payload });
-    socket.send(envelope('extension.hello', 'hello', { version: APP_VERSION, capabilities: [NOWCODER_BROWSER_OPERATIONS_CAPABILITY] }));
+    socket.send(envelope('extension.hello', 'hello', { version: APP_VERSION, capabilities: [NOWCODER_BROWSER_OPERATIONS_CAPABILITY], browserFamily: 'edge' }));
     await vi.waitFor(async () => { expect((await c.request('GET', '/health')).body.extensionConnected).toBe(true); });
     const sent: string[] = [];
     socket.on('message', raw => {
       const message = JSON.parse(raw.toString());
       if (message.type !== 'operations.execute') return;
       sent.push(message.payload.kind);
+      if (message.payload.kind === 'comment-account') {
+        expect(message.payload.expectedAccountId).toBe(testOwnerId);
+        socket.send(envelope('operations.result', message.requestId, testOwner())); return;
+      }
       socket.send(envelope('operations.result', message.requestId, message.payload.kind === 'context' ? { kind: 'context', snapshot: {
         sourceUrl: url, readAt: new Date().toISOString(), post: { title: c.document.title, body: c.document.text, images: [] },
         comments: [{ url: 'https://www.nowcoder.com/discuss/comment/100001', parentUrl: null, text: '先从自己的需求做起', images: [], isAuthor: false, likes: null }],
@@ -207,11 +231,11 @@ describe('private Nowcoder operations workflow', () => {
     expect(JSON.parse(output).publication).toMatchObject({ state: 'published', replyUrl: 'https://www.nowcoder.com/discuss/comment/100002' });
     output = '';
     expect(await runCli([...publishArgs, '--send'], io)).toBe(0);
-    expect(sent).toEqual(['context', 'publish']);
+    expect(sent).toEqual(['context', 'comment-account', 'publish']);
     output = '';
     expect(await runCli(['nowcoder', 'ops', 'verify', '--id', entry.id, '--key', 'authorized-integration-001', ...options], io)).toBe(0);
     expect(JSON.parse(output).publication).toMatchObject({ state: 'published', evidence: 'observed' });
-    expect(sent).toEqual(['context', 'publish']);
+    expect(sent).toEqual(['context', 'comment-account', 'publish']);
     expect(error).toBe('');
   });
   it('persists one frozen source per URL without delivering or adding another library entry', async () => {
