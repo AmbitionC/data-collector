@@ -88,8 +88,11 @@ export function createNormalPluginAdapter({home,root,policy,io,queuedArticles=as
  }
  async function article(r){
   await idle();await limits('articles');await chrome();
-  // Reuse already verified source receipts, but never convert old attempts.
-  const existing=(await queuedArticles()).find(c=>['interview','discussion'].includes(c.kind)&&!reserved(c,r));
+  // Preserve independently approved discussions. A historical human-review
+  // interview receipt is not proof of raw question groups for normal mode.
+  // Prioritize its source only through the same independently pinned raw ledger.
+  const queued=(await queuedArticles()).filter(c=>['interview','discussion'].includes(c.kind)&&!reserved(c,r));
+  const existing=queued.find(c=>c.kind==='discussion');
   if(existing){const p=join(root,'evidence',existing.sourceReceiptSha256+'.json');if(hash(await io.read(p))!==existing.sourceReceiptSha256)fail('source receipt drift');receipts.set(existing.sourceReceiptSha256,{path:p,e:{kind:'normal_existing_public_source',sourceSha256:existing.sourceReceiptSha256}});return [existing]}
   const s=await json(statePath),pin=s.collectorIdentityProjection;
   if(!pin||pin.refreshRequired!==false||pin.activeLoadedCommit!==pin.currentDefaultCommit||pin.publicInventoryMatchesCurrentDefault!==true||!sha(s.sourceHistorySha256)||!sha(pin.sha256))return [];
@@ -97,7 +100,8 @@ export function createNormalPluginAdapter({home,root,policy,io,queuedArticles=as
   if(pr.published?.commit!==pin.activeLoadedCommit||!Array.isArray(pr.bindings)||!beneath(reports,snapshot))return [];
   if(!beneath(reports,pin.auditPath))return [];const audit=await json(pin.auditPath);if(audit.complete!==true||audit.publishedCommit!==pin.activeLoadedCommit||audit.articles!==pr.bindings.length||audit.verifiedArticles!==audit.articles||audit.identities!==Object.keys(h.records??{}).length||!Array.isArray(audit.issues)||audit.issues.length||audit.projectionSha256!==undefined&&audit.projectionSha256!==pin.sha256)return [];
   const treeBytes=await io.read(join(snapshot,'interview','_tree.json'));if(hash(treeBytes)!==pr.published.treeSha256)return [];
-  const tree=parse(treeBytes),records=Object.entries(h.records??{}).filter(([,x])=>x.status==='published'&&x.source==='nowcoder'&&urlOk(x.url)&&x.originalBodyEvidenceFile&&sha(x.originalBodySha256)&&x.sourceReviewPath&&['A','B'].includes(x.evidenceGrade)).sort((a,b)=>String(b[1].publishedAt).localeCompare(String(a[1].publishedAt)));
+  const priority=new Set(queued.filter(c=>c.kind==='interview').map(c=>c.sourceUrl));
+  const tree=parse(treeBytes),records=Object.entries(h.records??{}).filter(([,x])=>x.status==='published'&&x.source==='nowcoder'&&urlOk(x.url)&&x.originalBodyEvidenceFile&&sha(x.originalBodySha256)&&x.sourceReviewPath&&['A','B'].includes(x.evidenceGrade)).sort((a,b)=>Number(priority.has(b[1].url))-Number(priority.has(a[1].url))||String(b[1].publishedAt).localeCompare(String(a[1].publishedAt)));
   for(const [sid,x] of records){
    const b=pr.bindings.find(b=>b.articleKey===x.articleKey&&b.sourceIds?.length===1&&b.sourceIds[0]===sid&&b.review?.status==='verified'),leaf=treeLeaf(tree,x.articleKey);
    if(!b||!leaf||!singleRound(leaf.label)||!sha(b.articleSha256)||!x.publicFiles?.includes(b.path)||!/^interview\/[a-z0-9-]+\/[a-z0-9-]+\/[a-z0-9-]+\.md$/u.test(b.path))continue;
@@ -109,6 +113,7 @@ export function createNormalPluginAdapter({home,root,policy,io,queuedArticles=as
    if(!(review.status==='approved'||review.eligible===true)||review.sourceId!==sid||review.canonicalUrl&&review.canonicalUrl!==x.url)continue;
    const local=await io.read(join(snapshot,b.path)),pub=await io.publicBody(b.path);if(hash(local)!==b.articleSha256||hash(pub)!==b.articleSha256)continue;
    const groups=exactLedgerGroups(d.text,approvedLedger,sid,x.articleKey,exactSingleRoundGroups(pub.toString())),title=leaf.label.split(/[：:]/u)[0].trim();if(!groups.length||!safeText(title)||!singleRound(title)||title.length>50)continue;
+   const prior=queued.filter(q=>q.kind==='interview'&&q.sourceUrl===x.url);if(prior.some(q=>!Array.isArray(q.questionGroups)||q.questionGroups.length!==groups.length||q.questionGroups.some((v,i)=>norm(v)!==norm(groups[i]))))continue;
    const material=['已发布单场面经，原题顺序如下：',...groups].join('\n');if(!safeText(material))continue;
    const c={schemaVersion:1,kind:'interview',sourceUrl:x.url,aliases,material,materialSha256:hash(material),sourceReceiptSha256:'',approvedForModel:true,sourceReview:'verified_public',scope:'non_promotional',title,sourceNote:groups.some(q=>/题干未记录|题面未记录|题面缺失|具体内容未记录/u.test(q))?'原记录中标出的缺失题干不补写。':'',questionGroups:groups};
    return [await save(c,{schemaVersion:1,kind:'normal_published_interview_source',basis:'existing_authoritative_publication_and_verified_binding',sourceUrl:x.url,sourceId:sid,articlePath:b.path,articleSha256:b.articleSha256,sourceReviewPath:x.sourceReviewPath,sourceReviewSha256:sr.sha256,historyPath:s.sourceHistoryPath,historySha256:s.sourceHistorySha256,projectionPath:pin.path,projectionSha256:pin.sha256,questionLedger:t.evidence.questionLedger,sourcePath:x.originalBodyEvidenceFile,sourceSha256:x.originalBodySha256,materialSha256:c.materialSha256})];

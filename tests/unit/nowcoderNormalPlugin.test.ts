@@ -117,14 +117,14 @@ describe('normal article original preview/receipt boundary',()=>{
 });
 
 describe('normal incremental article source comes from active, exact authoritative evidence',()=>{
- it.each(['ok','stale-projection','public-drift','unverified-binding','multi-round','missing-ledger','split-group','bad-span'])('derives only real terminal single-round question groups (%s)',async fault=>{
+ it.each(['ok','stale-projection','public-drift','unverified-binding','multi-round','missing-ledger','split-group','bad-span','old-queue-verified','old-queue-split','old-queue-missing-ledger'])('derives only real terminal single-round question groups (%s)',async fault=>{
   const home='/synthetic/home',root=home+'/.data-collector/nowcoder-review-only/test',reports=home+'/.data-collector/reports/nowcoder-daily-content',at=()=>Date.parse('2026-12-29T10:45:00Z');
   const files=new Map<string,Buffer>(),store=(p:string,v:any)=>{const b=Buffer.from(JSON.stringify(v));files.set(p,b);return {path:p,sha256:hashText(b.toString())}};
   const rawText='1、缓存穿透怎么办？\n2、如何检测慢查询？', rawQuestions=['缓存穿透怎么办？','如何检测慢查询？'];
   const commit='a'.repeat(40),key='baidu-base-2',path='interview/baidu/base/baidu-base-2.md',snapshot=reports+'/snapshot',source=store(reports+'/raw.json',{document:{canonicalUrl:url,title:fault==='multi-round'?'百度后端一二面':'百度后端一面',images:[],text:rawText}}),
    sourceReview=store(reports+'/source-review.json',{status:'approved',sourceId:sid,canonicalUrl:url}),
    questionLedger=store(reports+'/question-ledger.json',{schemaVersion:1,kind:'interview-question-ledger',rows:[{sourceId:sid,articleKey:key,questions:rawQuestions.map((q,i)=>{const start=[...rawText.slice(0,rawText.indexOf(q))].length;return {sourceId:sid,sourceSpan:[start+(fault==='bad-span'&&i===0?1:0),start+[...q].length],sourceLiteral:q,publicQuestion:q};})}]}),
-   terminal=store(reports+'/terminal.json',{evidence:fault==='missing-ledger'?{}:{questionLedger},status:'end_to_end_verified',articleKeys:[key],sourceIds:[sid],databaseVerified:1,sourceReviews:[sourceReview]});
+   terminal=store(reports+'/terminal.json',{evidence:['missing-ledger','old-queue-missing-ledger'].includes(fault)?{}:{questionLedger},status:'end_to_end_verified',articleKeys:[key],sourceIds:[sid],databaseVerified:1,sourceReviews:[sourceReview]});
   const article=Buffer.from('<details><summary>（1）缓存穿透怎么办？</summary></details>\n<details><summary>（2）如何检测慢查询？</summary></details>'+(fault==='split-group'?'<details><summary>（3）额外拆组？</summary></details>':''));files.set(snapshot+'/'+path,article);
   const articleSha256=hashText(article.toString()),tree=store(snapshot+'/interview/_tree.json',[{key,isLeaf:true,label:'百度后端一面：缓存'}]);
   const review=store(reports+'/binding.json',{schemaVersion:1,kind:'nowcoder-source-binding-review',reviewer:'synthetic fixture',reviewedAt:new Date(at()).toISOString(),entries:[{articleKey:key,path,articleSha256,sourceIds:[sid],sourceSha256:{[sid]:source.sha256},decision:fault==='unverified-binding'?'not_verified':'verified'}]});
@@ -135,8 +135,9 @@ describe('normal incremental article source comes from active, exact authoritati
   const io={read:async(p:string)=>{const q=files.get(p);if(!q)throw Error('fixture missing');return q},missing:async(p:string)=>!files.has(p),atomic:async(p:string,b:Buffer)=>{files.set(p,b)},mkdir:async()=>{},health:async()=>({ok:true,version:'fixture',nowcoderOperationsActive:false,nowcoderArticlesActive:false,directedRunActive:false}),
    run:async(args:string[])=>args[2]==='recovery'?{status:'ready',requiresUser:false,canPrepareNewWork:true}:args[2]==='limits'?{verification:null,policy:{minIntervalMs:120000},usage:{last24Hours:0}}:{kind:'account',identity:{userId:chrome.accountId,nickname:'fixture',profileUrl:'https://www.nowcoder.com/users/'+chrome.accountId,observedAt:new Date(at()).toISOString()}},
    publicBody:async()=>fault==='public-drift'?Buffer.from('changed'):article};
-  const a=createNormalPluginAdapter({home,root,policy,io,now:at});
+  const oldQueue=fault.startsWith('old-queue-')?[{kind:'interview',sourceUrl:url,questionGroups:fault==='old-queue-split'?['缓存穿透？','怎么办？','如何检测慢查询？']:rawQuestions}]:[];
+  const a=createNormalPluginAdapter({home,root,policy,io,now:at,queuedArticles:async()=>oldQueue});
   const c=await a.prepare({kind:'articles',account:chrome,reserved:[],reservedIds:[],legacy:{publishedTexts:[]}});
-  if(fault==='ok')expect(c[0]?.questionGroups).toEqual(['缓存穿透怎么办？','如何检测慢查询？']);else expect(c).toHaveLength(0);
+  if(['ok','old-queue-verified'].includes(fault))expect(c[0]?.questionGroups).toEqual(['缓存穿透怎么办？','如何检测慢查询？']);else expect(c).toHaveLength(0);
  });
 });
