@@ -209,7 +209,19 @@ const observedRefrozenHint = (p, state, evidenceRoot) => {
   if(!addAudits('contentAudit',content.completedEvidence,c.contentCompletedEvidence)
      ||!addAudits('technicalAudit',technical.audits,c.technicalCompletedAudits)
      ||Object.values(e).some(h=>h.status!=='verified'))return fail('observed_refrozen_evidence_mismatch');
-  const src=read(e.sourceReview),native=read(e.nativeTerminal),byte=read(e.contentAudit0),core=read(e.technicalAudit0);
+  const src=read(e.sourceReview),native=read(e.nativeTerminal);
+  const contentKinds=['independent-final-byte-and-heat-audit','independent-execution-audit','independent-pdf-static-pin-audit','independent-reader-variant-review'];
+  const technicalKinds=['independent-technical-core-audit','independent-pdf-static-audit','independent-boundary-audit','independent-private-pin-audit'];
+  const contentAudits=contentKinds.map((_,i)=>read(e['contentAudit'+i]));
+  const technicalAudits=technicalKinds.map((_,i)=>read(e['technicalAudit'+i]));
+  const emptyErrors=(a,optional=false)=>a!==undefined&&((optional&&a.errors===undefined)||Array.isArray(a.errors)&&a.errors.length===0);
+  if(contentAudits.some((a,i)=>a?.kind!==contentKinds[i]||!emptyErrors(a,i===3))
+     ||technicalAudits.some((a,i)=>a?.kind!==technicalKinds[i]||!emptyErrors(a)||technical.audits[i]?.errors!==0||c.technicalCompletedAudits[i]?.errors!==0))
+    return fail('observed_refrozen_audit_scope_inconsistent');
+  const [byte]=contentAudits,[core,pdf,boundary]=technicalAudits;
+  if(pdf.candidateCommit!==head||pdf.publicationDigest!==publicationDigest
+    ||boundary.candidateCommit!==head||boundary.baseCommit!==base||boundary.publicationDigest!==publicationDigest)
+    return fail('observed_refrozen_audit_identity_inconsistent');
   const sourceId=f.sourceEvidence[0].sourceId;
   if(typeof sourceId!=='string'||!sourceId||src?.status!=='approved'||src?.runId!==p.runId||src?.sourceId!==sourceId
     ||native?.run?.id!==p.runId||native.run.spec?.idempotencyKey!==p.idempotencyKey||!Array.isArray(native.run.idempotencyLineage)||!native.run.idempotencyLineage.includes(p.idempotencyKey)||native.run.status!=='completed'||!Array.isArray(native.run.deliveryIds)||native.run.deliveryIds.length!==1||native.run.deliveryIds[0]!==sourceId
