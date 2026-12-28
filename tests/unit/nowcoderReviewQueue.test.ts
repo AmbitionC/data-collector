@@ -224,3 +224,26 @@ describe('source-free original article with an existing plugin receipt',()=>{
    expect(()=>legacyReservations({...ledger(),articles:[a]})).toThrow('invalid articles ledger');
  });
 });
+
+describe('future explicitly authorized normal mode boundary',()=>{
+ const now=()=>Date.parse('2026-12-29T10:45:00Z');
+ const policy={schemaVersion:1,mode:'future_normal_authorized',ownerApprovalMessageId:'fixture-owner-message',approvedAt:'2026-12-28T14:00:00Z',effectiveDate:'2026-12-29',scope:'three_daily_non_promotional_slots'};
+ const facts='合成求职讨论：两个岗位保证薪资不同，浮动部分不明确。';
+ const c=()=>({...base(),material:facts,materialSha256:hashText(facts),title:'两份offer先比较保底',kind:'discussion'});
+ const draft={value:{decision:'write',title:'两份offer先比较保底',body:'浮动奖金单列。把确定能拿到的钱算清楚，再看通勤和工作内容。'},receipt:{model:'gemini-4-neon-xhigh',status:'SUCCESS',conversationId:'writer-session',responseSha256:'a'.repeat(64)}};
+ const review={value:{decision:'approve',reason:'真实条件和意见对应，不虚构事实。'},receipt:{model:'gemini-4-neon-xhigh',status:'SUCCESS',conversationId:'reviewer-session',responseSha256:'b'.repeat(64)}};
+ it.each(['ok','old-date','same-model-session','review-missing','review-reject','account-mismatch','source-drift','preflight-hold','uncertain','bad-verify','wrong-url-kind','wrong-receipt-owner','old-attempt','outside-slot'])('never bypasses old human or normal exact dispatch gate (%s)',async fault=>{
+   const root=await mkdtemp(join(tmpdir(),'normal-slot-'));let sends=0,writes=0;
+   const slot='2026-12-29-pm',kind='articles';
+   const p={...policy,...(fault==='old-date'?{effectiveDate:'2026-12-30'}:{})};
+   const opt={root,candidates:[c()],legacy:ledger(),kind,slot,loadSkills:async()=>bundle(),now:fault==='outside-slot'?()=>Date.parse('2026-12-29T12:10:00Z'):now,generate:async()=>{writes++;return draft},review:async()=>fault==='review-missing'?{value:review.value}:fault==='same-model-session'?{...review,receipt:{...review.receipt,conversationId:'writer-session'}}:fault==='review-reject'?{...review,value:{decision:'reject',reason:'不合格'}}:review};
+   const normal={policy:p,preflight:async(a:any)=>fault==='preflight-hold'?null:{ok:true,account:fault==='account-mismatch'?{browser:'edge',accountId:'154061340'}:a.account,draftSha256:a.draftSha256,sourceReceiptSha256:fault==='source-drift'?'f'.repeat(64):a.sourceReceiptSha256},send:async({attempt,key}:any)=>{sends++;const r={state:'published',key,evidence:'observed',...(fault==='wrong-url-kind'?{replyUrl:'https://www.nowcoder.com/discuss/comment/12345678'}:{postUrl:'https://www.nowcoder.com/discuss/12345678'}),account:fault==='wrong-receipt-owner'?{browser:'edge',accountId:'154061340'}:attempt.account};if(fault==='uncertain')throw Error('unknown ACK');return {publication:r,verification:{...r,...(fault==='bad-verify'?{key:'different-key'}:{})}}}};
+   if(fault==='old-attempt'){const o=await runReviewTick({...opt});expect(o.state).toBe('awaiting_human');const a=await runReviewTick({...opt,normal});expect(a.state).toBe('slot_used');expect(sends).toBe(0);return;}
+   if(fault==='old-date'||fault==='outside-slot'){await expect(runReviewTick({...opt,normal})).rejects.toThrow();expect(sends).toBe(0);expect(writes).toBe(0);return;}
+   const result=await runReviewTick({...opt,normal});
+   if(fault==='ok'){expect(result.state).toBe('normal_published');expect(sends).toBe(1);expect(result.canPublish).toBe(false);}
+   else if(['uncertain','bad-verify','wrong-url-kind','wrong-receipt-owner'].includes(fault)){expect(result.state).toBe('normal_uncertain');expect(sends).toBe(1);}
+   else {expect(['held','needs_revision']).toContain(result.state);expect(sends).toBe(0);}
+   const again=await runReviewTick({...opt,normal});expect(again.state).toBe('slot_used');expect(sends).toBe(['ok','uncertain','bad-verify','wrong-url-kind','wrong-receipt-owner'].includes(fault)?1:0);
+ });
+});

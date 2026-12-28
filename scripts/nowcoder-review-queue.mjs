@@ -198,9 +198,44 @@ function validDraft(d,x){
   }
   return result;
 }
-export async function runReviewTick({root,candidates,legacy,kind,slot,loadSkills,generate,review,refreshLegacy=async()=>legacy,now=Date.now}){
+// The historical human handoff remains unchanged. An explicit future policy
+// is a separate entry contract; only a *new* slot may reserve a normal attempt.
+// The caller must verify the actual owner message and pin the local policy, not
+// infer authorization from an AGY verdict or synthesize a human receipt.
+function futureNormalPolicy(normal,kind,slot,at) {
+  const p=normal?.policy,actual=slotFor(new Date(at)),approved=Date.parse(p?.approvedAt);
+  if(!object(normal)||!object(p)||p.schemaVersion!==1||p.mode!=='future_normal_authorized'
+    ||!text(p.ownerApprovalMessageId,200)||!Number.isFinite(approved)||approved>at
+    ||!/^\d{4}-\d{2}-\d{2}$/u.test(p.effectiveDate)||p.effectiveDate<=new Date(approved+8*3600000).toISOString().slice(0,10)
+    ||slot.slice(0,10)<p.effectiveDate||p.scope!=='three_daily_non_promotional_slots'
+    ||actual?.kind!==kind||actual?.slot!==slot||typeof normal.preflight!=='function'||typeof normal.send!=='function')
+      reject('future normal authorization or current slot missing');
+  return hashText(JSON.stringify(p));
+}
+function sameAccount(a,b){return a?.accountId===b?.accountId&&a?.browser===b?.browser;}
+function exactModelPair(writer,reviewer){
+  return [writer,reviewer].every(r=>r?.model==='gemini-4-neon-xhigh'&&r.status==='SUCCESS'&&text(r.conversationId,200)&&sha(r.responseSha256))
+    &&writer.conversationId!==reviewer.conversationId;
+}
+function normalObserved(result,attempt,key){
+  const a=result?.publication,b=result?.verification,value=p=>p?.replyUrl??p?.postUrl;
+  const correctUrl=p=>attempt.kind==='comments'?/^https:\/\/www\.nowcoder\.com\/discuss\/comment\/[0-9]+$/u.test(p?.replyUrl??'')&&!p?.postUrl:
+    (/^https:\/\/www\.nowcoder\.com\/(?:discuss\/[0-9]+|feed\/main\/detail\/[a-f0-9]+)$/u.test(p?.postUrl??'')&&!p?.replyUrl);
+  return [a,b].every(p=>p?.state==='published'&&p.evidence==='observed'&&p.key===key&&sameAccount(p.account,attempt.account)&&correctUrl(p))
+    &&value(a)===value(b);
+}
+function compactNormalResult(p){
+  if(!object(p))return null;
+  return {state:typeof p.state==='string'?p.state.slice(0,40):null,
+    key:typeof p.key==='string'?p.key.slice(0,120):null,evidence:typeof p.evidence==='string'?p.evidence.slice(0,40):null,
+    ...(typeof p.replyUrl==='string'&&p.replyUrl.startsWith('https://www.nowcoder.com/')?{replyUrl:p.replyUrl.slice(0,300)}:{}),
+    ...(typeof p.postUrl==='string'&&p.postUrl.startsWith('https://www.nowcoder.com/')?{postUrl:p.postUrl.slice(0,300)}:{}),
+    ...(object(p.account)?{account:{browser:p.account.browser,accountId:p.account.accountId}}:{})};
+}
+export async function runReviewTick({root,candidates,legacy,kind,slot,loadSkills,generate,review,refreshLegacy=async()=>legacy,now=Date.now,normal}){
   const validSlot=/^\d{4}-\d{2}-\d{2}-(?:am|pm)$/u.test(slot) || (kind==='comments'&&/^\d{4}-\d{2}-\d{2}-chrome$/u.test(slot)&&slot.slice(0,10)>='2026-12-28');
   if(!own(roles,kind)||!validSlot||!Array.isArray(candidates)||candidates.length>1000)reject();
+  const normalPolicySha256=normal===undefined?undefined:futureNormalPolicy(normal,kind,slot,now());
   root=await realpath(root);const attemptsDir=join(root,'attempts');await mkdir(attemptsDir,{recursive:true,mode:0o700});
   if(await realpath(attemptsDir)!==attemptsDir)reject('attempt ledger directory redirected');
   const lock=join(root,'review.lock');let lockFile;
@@ -214,7 +249,7 @@ export async function runReviewTick({root,candidates,legacy,kind,slot,loadSkills
     const x=choices.find(c=>(c.kind!=='reply'||(now()-Date.parse(c.context.observedAt)>=0&&now()-Date.parse(c.context.observedAt)<=30*60_000))&&!sourceIdentities(c).some(u=>reserved.has(u)||sourceIdAliases(u).some(id=>reservedIds.has(id)))&&!reservedByLegacy(c,old));
     if(!x)return {state:'no_eligible',canPublish:false};
     const identities=sourceIdentities(x),id=sourceKey(x),path=join(attemptsDir,id+'.json');
-    const base={schemaVersion:1,id,slot,kind,leaf:kinds[x.kind],account:reviewAccount(kind,slot),identities,materialSha256:x.materialSha256,sourceReceiptSha256:x.sourceReceiptSha256,...(x.kind==='reply'?{contextObservedAt:x.context.observedAt,contextSha256:x.context.contextSha256}:{}),canPublish:false};
+    const base={schemaVersion:1,id,slot,kind,leaf:kinds[x.kind],account:reviewAccount(kind,slot),identities,materialSha256:x.materialSha256,sourceReceiptSha256:x.sourceReceiptSha256,...(x.kind==='reply'?{contextObservedAt:x.context.observedAt,contextSha256:x.context.contextSha256}:{}),canPublish:false,...(normalPolicySha256?{workflowMode:'future_normal',normalPolicySha256}: {})};
     // Durable reservation before model call. Crash/timeout never retries automatically.
     await atomicJson(path,{...base,state:'writing'});
     let partial={};
@@ -235,7 +270,29 @@ export async function runReviewTick({root,candidates,legacy,kind,slot,loadSkills
       if(reservedByLegacy(x,fresh))reject('legacy source became reserved during review');
       const state=verdict.decision==='approve'?'awaiting_human':'needs_revision';
       const receipt={...base,state,skills:skill.paths,skillPromptSha256:hashText(skill.text),draft,draftSha256,verdict,modelReceipts:{writer:generated.receipt??null,reviewer:reviewed.receipt??null}};
-      await atomicJson(path,receipt);return receipt;
+      if(!normalPolicySha256||state!=='awaiting_human'){await atomicJson(path,receipt);return receipt;}
+      // A future normal run cannot hand off or convert any previously persisted
+      // human-only attempt. It has its own exact writer/reviewer pair and slot.
+      if(!exactModelPair(receipt.modelReceipts.writer,receipt.modelReceipts.reviewer))reject('independent normal review receipts missing');
+      if(futureNormalPolicy(normal,kind,slot,now())!==normalPolicySha256)reject('normal policy changed');
+      const ready={...receipt,state:'normal_reviewed'};
+      await atomicJson(path,ready);
+      const checked=await normal.preflight(structuredClone(ready),structuredClone(x));
+      if(checked?.ok!==true||!sameAccount(checked.account,ready.account)||checked.draftSha256!==ready.draftSha256
+        ||checked.sourceReceiptSha256!==ready.sourceReceiptSha256)reject('normal original plugin preflight held');
+      if(futureNormalPolicy(normal,kind,slot,now())!==normalPolicySha256||hashText(JSON.stringify(ready.draft))!==ready.draftSha256)reject('normal dispatch context changed');
+      if(reservedByLegacy(x,legacyReservations(await refreshLegacy())))reject('legacy source reserved before normal dispatch');
+      const key='daily-normal-'+slot+'-'+id.slice(0,24);
+      const dispatching={...ready,state:'normal_dispatching',publicationKey:key};
+      await atomicJson(path,dispatching); // never repeat if the adapter has an ambiguous result
+      let sent;
+      try{sent=await normal.send({attempt:structuredClone(dispatching),candidate:structuredClone(x),key});}
+      catch{return await finishNormal('normal_uncertain');}
+      return await finishNormal(normalObserved(sent,dispatching,key)?'normal_published':'normal_uncertain',sent);
+      async function finishNormal(state,sent){
+        const out={...dispatching,state,...(sent?{normalPublication:compactNormalResult(sent.publication),normalVerification:compactNormalResult(sent.verification)}:{})};
+        await atomicJson(path,out);return out;
+      }
     }catch(e){const receipt={...base,...partial,state:'held',reason:String(e.message).slice(0,200)};await atomicJson(path,receipt);return receipt;}
   }finally{await lockFile.close();await unlink(lock);}
 }
