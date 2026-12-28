@@ -27,7 +27,7 @@ export async function runOperationsCli(args: string[], credentials: OperationsCr
     if (!key || !allowed.has(key) || !value || value.startsWith('--') || values.has(key)) throw new Error('牛客运营命令参数无效');
     values.set(key, value);
   }
-  const actionOptions: Record<string, string[]> = { list: [], add: ['--source'], brief: ['--id'], draft: ['--file'], search: ['--query', '--limit'], context: ['--id', '--pages'], publish: ['--id', '--revision', '--key'], verify: ['--id', '--key', '--pages'], workflow: ['--file', '--id', '--wait'], stats: ['--id'], limits: [], recovery: ['--attempt'], configure: ['--file'], resume: ['--id', '--check-url'], autopilot: [], 'autopilot-status': [] };
+  const actionOptions: Record<string, string[]> = { list: [], add: ['--source'], brief: ['--id'], draft: ['--file'], search: ['--query', '--limit'], context: ['--id', '--pages'], account: ['--id'], publish: ['--id', '--revision', '--key'], verify: ['--id', '--key', '--pages'], workflow: ['--file', '--id', '--wait'], stats: ['--id'], limits: [], recovery: ['--attempt'], configure: ['--file'], resume: ['--id', '--check-url'], autopilot: [], 'autopilot-status': [] };
   if (!action || !actionOptions[action] || [...values.keys()].some(key => !['--port', '--config', '--library', ...actionOptions[action]!].includes(key)) || (send && action !== 'publish' && action !== 'workflow' && action !== 'autopilot') || (verificationCompleted && action !== 'resume')) throw new Error('牛客运营命令参数无效');
   if (action === 'resume' && !verificationCompleted) throw new Error('恢复需要确认已手动完成验证：--verification-completed');
   let loadedCredentials: OperationsCredentials | undefined;
@@ -122,6 +122,8 @@ export async function runOperationsCli(args: string[], credentials: OperationsCr
     const limit = Number(values.get('--limit') ?? 10);
     if (!Number.isInteger(limit) || limit < 1 || limit > 20) throw new Error('搜索条数须为1–20');
     result = await request('/search', 'POST', { query: values.get('--query'), limit });
+  } else if (action === 'account' && values.has('--id')) {
+    result = await request('/'+operationIdSchema.parse(values.get('--id'))+'/account','POST',{});
   } else if (action === 'context' && values.has('--id')) {
     const id = operationIdSchema.parse(values.get('--id')), maxPages = Number(values.get('--pages') ?? 1);
     if (!Number.isInteger(maxPages) || maxPages < 1 || maxPages > 3) throw new Error('读取页数须为1–3');

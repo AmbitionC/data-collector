@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
-import { browserFamilySchema, nowcoderAccountIdSchema, type ArticleResult } from '@data-collector/shared';
+import { browserFamilySchema, nowcoderAccountIdSchema, type ArticleResult, type NowcoderAccountIdentity } from '@data-collector/shared';
 import { HttpError } from '../server/http.js';
 
 /** A missing assignment selects the collector for reads, but never proves its logged-in owner. */
@@ -14,6 +14,7 @@ export function matchesOwner(route: CommentRoute, expected: ExpectedCommentOwner
 }
 export interface VerifiedCommentRoute {
   binding: Readonly<CommentRoute & { observedAt: string }>;
+  identity?: Readonly<NowcoderAccountIdentity>;
   current(actualSocket?: object): boolean;
 }
 export const commentRoutePath = (configDir: string) => join(configDir, 'nowcoder-autopilot', 'comments.route.json');
@@ -46,5 +47,5 @@ export async function verifyCommentOwner(runtime: () => CommentRuntime, probe: (
     } catch { return false; }
   };
   if (!current()) throw new HttpError(409, 'COMMENT_ROUTE_CHANGED', '核验期间评论指派或插件连接已变化，未发送');
-  return { binding: { ...route, observedAt: result.identity.observedAt }, current };
+  return { binding: { ...route, observedAt: result.identity.observedAt }, identity: result.identity, current };
 }

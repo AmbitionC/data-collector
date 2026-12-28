@@ -2273,10 +2273,11 @@ export async function startBridge(options: StartBridgeOptions = {}): Promise<Bri
       const input = z.object({ query: z.string().trim().min(1).max(100), limit: z.number().int().min(1).max(20).default(10) }).strict().parse(await readJson(request));
       return sendJson(response, 200, await operationsActivity.search(input.query, input.limit));
     }
-    const operationAction = requestUrl.pathname.match(/^\/v1\/nowcoder\/operations\/(ops-[a-f0-9]{12})\/(context|publish|verify)$/u);
+    const operationAction = requestUrl.pathname.match(/^\/v1\/nowcoder\/operations\/(ops-[a-f0-9]{12})\/(account|context|publish|verify)$/u);
     if (operationAction && request.method === 'POST') {
       const input = await readJson(request);
-      const result = operationAction[2] === 'context'
+      const result = operationAction[2] === 'account' ? (() => { z.object({}).strict().parse(input); return operationsActivity.account(operationAction[1]!); })()
+        : operationAction[2] === 'context'
         ? operationsActivity.context(operationAction[1]!, z.object({ maxPages: z.number().int().min(1).max(3).default(1) }).strict().parse(input).maxPages)
         : operationAction[2] === 'verify' ? (() => {
           const value = z.object({ key: z.string().regex(/^[a-zA-Z0-9_-]{12,100}$/u), maxPages: z.number().int().min(1).max(3).default(1) }).strict().parse(input);

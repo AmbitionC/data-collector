@@ -58,6 +58,23 @@ export class NowcoderOperationsActivity {
       diagnostics: found.diagnostics };
   }
 
+  /** Existing owner probe, scoped to a queued source; never journals or sends a comment. */
+  async account(id: string): Promise<unknown> {
+    this.active++;
+    try {
+      await this.assertSiteAccess();
+      this.transport.assertAvailable();
+      const entry = await this.store.get(id);
+      if (!entry || entry.status !== 'queued' || entry.publicationAttempts?.length) throw new HttpError(409, 'COMMENT_ACCOUNT_SOURCE_UNAVAILABLE', '只对当前未发送候选核验实际评论账号');
+      const owner = await this.confirmAccount?.(entry);
+      this.assertCurrent(owner);
+      if (!owner?.identity || owner.identity.userId !== owner.binding.accountId || owner.identity.profileUrl !== 'https://www.nowcoder.com/users/'+owner.binding.accountId) {
+        throw new HttpError(409, 'COMMENT_OWNER_UNVERIFIED', '评论账号未核实');
+      }
+      return { kind: 'account', identity: owner.identity, commentAccount: owner.binding };
+    } finally { this.active--; }
+  }
+
   async context(id: string, maxPages = 1): Promise<unknown> {
     z.number().int().min(1).max(3).parse(maxPages);
     this.active++;

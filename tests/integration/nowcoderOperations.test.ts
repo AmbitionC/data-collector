@@ -216,6 +216,10 @@ describe('private Nowcoder operations workflow', () => {
     const options = ['--port', String(new URL(c.bridge.url).port), '--config', c.configDir];
     let output = '', error = '';
     const io = { stdout: (v: string) => { output += v; }, stderr: (v: string) => { error += v; } };
+    expect(await runCli(['nowcoder', 'ops', 'account', '--id', entry.id, ...options], io)).toBe(0);
+    expect(JSON.parse(output)).toMatchObject({ kind: 'account', identity: { userId: testOwnerId }, commentAccount: { accountId: testOwnerId, browser: 'edge' } });
+    output = '';
+    expect(sent).toEqual(['comment-account']); // read-only original owner probe
     expect(await runCli(['nowcoder', 'ops', 'context', '--id', entry.id, ...options], io)).toBe(0);
     const context = JSON.parse(output); output = '';
     expect(context.sourceUntrusted.comments[0]).toMatchObject({ likes: null, text: '先从自己的需求做起' });
@@ -224,18 +228,20 @@ describe('private Nowcoder operations workflow', () => {
       drafts: { primary: '先做个同事能用的文档问答呗', alternative: '拿自己的资料先做个小工具', tone: 'practical', anchor: 'LangGraph', notes: '已读取插件评论上下文' } }));
     expect(await runCli(['nowcoder', 'ops', 'draft', '--file', path, ...options], io)).toBe(0);
     const saved = JSON.parse(output).entry; output = '';
+    expect(await runCli(['nowcoder', 'ops', 'account', '--id', entry.id, ...options], io)).toBe(1); // drafted source not accepted by read-only new probe
+    expect(sent).toEqual(['comment-account','context']); output = ''; error = '';
     const publishArgs = ['nowcoder', 'ops', 'publish', '--id', entry.id, '--revision', String(saved.revision), '--key', 'authorized-integration-001', ...options];
     expect(await runCli(publishArgs, io)).toBe(1);
-    expect(sent).toEqual(['context']); error = '';
+    expect(sent).toEqual(['comment-account','context']); error = '';
     expect(await runCli([...publishArgs, '--send'], io)).toBe(0);
     expect(JSON.parse(output).publication).toMatchObject({ state: 'published', replyUrl: 'https://www.nowcoder.com/discuss/comment/100002' });
     output = '';
     expect(await runCli([...publishArgs, '--send'], io)).toBe(0);
-    expect(sent).toEqual(['context', 'comment-account', 'publish']);
+    expect(sent).toEqual(['comment-account','context', 'comment-account', 'publish']);
     output = '';
     expect(await runCli(['nowcoder', 'ops', 'verify', '--id', entry.id, '--key', 'authorized-integration-001', ...options], io)).toBe(0);
     expect(JSON.parse(output).publication).toMatchObject({ state: 'published', evidence: 'observed' });
-    expect(sent).toEqual(['context', 'comment-account', 'publish']);
+    expect(sent).toEqual(['comment-account','context', 'comment-account', 'publish']);
     expect(error).toBe('');
   });
   it('persists one frozen source per URL without delivering or adding another library entry', async () => {
