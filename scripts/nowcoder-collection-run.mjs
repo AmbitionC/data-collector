@@ -144,6 +144,143 @@ const resumeReadyForFreezeHint = (publication, evidenceRoot) => {
   return {mode:'resume_draft_ready_for_freeze',evidence:{...evidence,draftFiles:undefined},draftFilesVerified:verified,
     ...select(publication,['baseCommit']),...select(run,['runId'])};
 };
+// Observed 2026-12-27 frozen partial closeout: keep original state shape,
+// verify its actual receipts, and never upgrade either partial into approval.
+const observedFrozenShape = p => p?.stage === 'frozen' || p?.status === 'frozen_independent_review_incomplete'
+  || (p?.stage !== 'frozen_content_review_incomplete' && p?.resume?.mode === 'resume_frozen_content_review_incomplete');
+// The real continuation closeout retains origin day/session but records the new
+// round separately. Its pinned evidence envelope is distinct from the first freeze.
+const observedRefrozenHint = (p, state, evidenceRoot) => {
+  const round=state.collectionRound, e={safeCheckpoint:evidenceHint(round?.closeout,evidenceRoot),
+    freeze:evidenceHint(p?.freeze,evidenceRoot),contentReview:evidenceHint(p?.contentReviewPartial,evidenceRoot),
+    technicalReview:evidenceHint(p?.technicalReviewPartial,evidenceRoot)};
+  const fail=problem=>({mode:'checkpoint_mismatch_inspect_only',checkpointSchema:'observed_frozen_partial_closeout_v1',evidence:e,problem});
+  const same=(a,b)=>a?.path===b?.path&&a?.sha256===b?.sha256&&typeof b?.sha256==='string';
+  const read=hint=>{if(hint?.status!=='verified')return undefined;try{const raw=readFileSync(join(evidenceRoot,hint.relativePath));
+    if(raw.length>2*1024*1024||createHash('sha256').update(raw).digest('hex')!==hint.sha256)return undefined;return JSON.parse(raw);}catch{return undefined;}};
+  const commit=v=>typeof v==='string'&&/^[a-f0-9]{40}$/.test(v),digest=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+  const day=v=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v),slot=v=>['0900','1500','2100'].includes(v);
+  const head=p.headSha,base=p.baseCommit,publicationDigest=p.publicationDigest,dir=p.currentEvidenceDirectory;
+  if(p.stage!=='frozen'||p.status!=='frozen_independent_review_incomplete'||p.resume?.mode!=='resume_frozen_content_review_incomplete'
+    ||p.resume?.checkpointSchema!=='observed_frozen_partial_closeout_v1'||p.resume?.automatic!==undefined
+    ||p.resume?.requiresUser!==false||p.requiresUser!==false||p.publishedOrCounted!==false||p.roundClosed!==true
+    ||p.freezeCount!==2||!commit(head)||!commit(base)||head===base||!digest(publicationDigest)
+    ||!Number.isSafeInteger(p.pr?.number)||p.pr.number<1||p.pr?.state!=='OPEN'||p.pr?.isDraft!==true||p.pr?.headSha!==head
+    ||typeof p.runId!=='string'||!p.runId||typeof p.idempotencyKey!=='string'||!p.idempotencyKey
+    ||!day(p.day)||!slot(p.session)||!day(round?.day)||!slot(round?.session)
+    ||round.day+round.session<=p.day+p.session||typeof p.directory!=='string'||typeof dir!=='string'
+    ||dir!==join(p.directory,'resume-'+round.day.replaceAll('-','')+'-'+round.session)
+    ||round.evidenceDirectory!==dir||p.resume.evidenceDirectory!==dir
+    ||p.directory!==join(evidenceRoot,p.day,'session-'+p.session)
+    ||round.status!=='closed_wrap_up_frozen_independent_review_incomplete'||round.stage!=='frozen'||round.roundClosed!==true
+    ||round.nativeRunsStarted!==0||round.previews!==0||round.publications!==0||round.completed!==0
+    ||round.requiresUser!==false||round.publishedOrCounted!==false||!same(round.closeout,p.safeCheckpoint))
+    return fail('observed_refrozen_flags_inconsistent');
+  const c=read(e.safeCheckpoint),f=read(e.freeze),content=read(e.contentReview),technical=read(e.technicalReview);
+  if(!c||!f||!content||!technical||Object.values(e).some(h=>h.status!=='verified'))return fail('observed_refrozen_receipt_unreadable');
+  const refs=c.evidence;
+  if(!refs||c.schemaVersion!==1||c.checkpointSchema!=='observed_frozen_partial_closeout_v1'||c.status!==round.status
+    ||c.day!==round.day||c.session!==round.session||c.originDay!==p.day||c.originSession!==p.session
+    ||c.repo!==join(p.directory,'resource-worktree')||c.wrapUp!==true||c.requiresUser!==false||c.publishedOrCounted!==false
+    ||c.nativeRunsStarted!==0||c.previews!==0||c.publications!==0||c.completed!==0||c.workingTreeClean!==true
+    ||c.refreezesThisRound!==1||c.workersReturnedTerminal!==true||c.runId!==p.runId||c.prNumber!==p.pr.number
+    ||c.baseCommit!==base||c.candidateCommit!==head||c.publicationDigest!==publicationDigest
+    ||c.contentDecision!=='partial'||c.technicalDecision!=='not_approved'
+    ||!same(refs.freeze,p.freeze)||!same(refs.contentReview,p.contentReviewPartial)||!same(refs.technicalReview,p.technicalReviewPartial)
+    ||state.sourceHistoryPath!==refs.historyPublishedAuthoritativeUnchanged?.path
+    ||f.baseCommit!==base||f.reviewedHeadSha!==head||f.publicationDigest!==publicationDigest
+    ||!same(f.history,refs.historyPrepared)||!same(f.questionLedger,refs.finalQuestionLedger)
+    ||!same(f.processingManifest,refs.processingManifest)||!same(f.sourceReview,refs.sourceReview)||!same(f.nativeTerminal,refs.nativeTerminal)
+    ||!Array.isArray(f.sourceEvidence)||f.sourceEvidence.length!==1||!same(f.sourceEvidence[0],refs.sourceEvidence)
+    ||content.schemaVersion!==1||content.kind!=='independent-resource-content-review'||content.decision!=='partial'||content.approved!==false
+    ||content.stopBoundary?.wrapUp!==true||!Array.isArray(content.remaining)||content.remaining.length<1
+    ||technical.status!=='partial_wrap_up'||technical.decision!=='not_approved'||technical.baseCommit!==base
+    ||technical.candidateCommit!==head||technical.publicationDigest!==publicationDigest||!same(technical.freeze,p.freeze)
+    ||!Array.isArray(c.remaining)||c.remaining.length<1)
+    return fail('observed_refrozen_receipt_identity_inconsistent');
+  for(const name of ['processingManifest','finalQuestionLedger','historyPrepared','historyPublishedAuthoritativeUnchanged','verification','sourceReview','nativeTerminal','sourceEvidence'])
+    e[name]=evidenceHint(refs[name],evidenceRoot);
+  const addAudits=(name,actual,pinned)=>{
+    if(!Array.isArray(actual)||!Array.isArray(pinned)||actual.length!==4||pinned.length!==4
+       ||new Set(actual.map(a=>a?.path)).size!==4||actual.some((a,i)=>!same(a,pinned[i])))return false;
+    for(let i=0;i<4;i++){ e[name+i]=evidenceHint(actual[i],evidenceRoot); if(e[name+i].status!=='verified')return false; }
+    return true;
+  };
+  if(!addAudits('contentAudit',content.completedEvidence,c.contentCompletedEvidence)
+     ||!addAudits('technicalAudit',technical.audits,c.technicalCompletedAudits)
+     ||Object.values(e).some(h=>h.status!=='verified'))return fail('observed_refrozen_evidence_mismatch');
+  const src=read(e.sourceReview),native=read(e.nativeTerminal);
+  const contentKinds=['independent-final-byte-and-heat-audit','independent-execution-audit','independent-pdf-static-pin-audit','independent-reader-variant-review'];
+  const technicalKinds=['independent-technical-core-audit','independent-pdf-static-audit','independent-boundary-audit','independent-private-pin-audit'];
+  const contentAudits=contentKinds.map((_,i)=>read(e['contentAudit'+i]));
+  const technicalAudits=technicalKinds.map((_,i)=>read(e['technicalAudit'+i]));
+  const emptyErrors=(a,optional=false)=>a!==undefined&&((optional&&a.errors===undefined)||Array.isArray(a.errors)&&a.errors.length===0);
+  if(contentAudits.some((a,i)=>a?.kind!==contentKinds[i]||!emptyErrors(a,i===3))
+     ||technicalAudits.some((a,i)=>a?.kind!==technicalKinds[i]||!emptyErrors(a)||technical.audits[i]?.errors!==0||c.technicalCompletedAudits[i]?.errors!==0))
+    return fail('observed_refrozen_audit_scope_inconsistent');
+  const [byte]=contentAudits,[core,pdf,boundary]=technicalAudits;
+  if(pdf.candidateCommit!==head||pdf.publicationDigest!==publicationDigest
+    ||boundary.candidateCommit!==head||boundary.baseCommit!==base||boundary.publicationDigest!==publicationDigest)
+    return fail('observed_refrozen_audit_identity_inconsistent');
+  const sourceId=f.sourceEvidence[0].sourceId;
+  if(typeof sourceId!=='string'||!sourceId||src?.status!=='approved'||src?.runId!==p.runId||src?.sourceId!==sourceId
+    ||native?.run?.id!==p.runId||native.run.spec?.idempotencyKey!==p.idempotencyKey||!Array.isArray(native.run.idempotencyLineage)||!native.run.idempotencyLineage.includes(p.idempotencyKey)||native.run.status!=='completed'||!Array.isArray(native.run.deliveryIds)||native.run.deliveryIds.length!==1||native.run.deliveryIds[0]!==sourceId
+    ||byte?.kind!=='independent-final-byte-and-heat-audit'||byte.freezeSha256!==p.freeze.sha256||byte.head!==head||byte.base!==base||byte.publicationDigest!==publicationDigest
+    ||core?.kind!=='independent-technical-core-audit'||core.candidateCommit!==head||core.baseCommit!==base||core.publicationDigest!==publicationDigest)
+    return fail('observed_refrozen_audit_identity_inconsistent');
+  return {mode:'resume_frozen_content_review_incomplete',checkpointSchema:'observed_frozen_partial_closeout_v1',evidence:e,
+    baseCommit:base,candidateCommit:head,publicationDigest,prNumber:p.pr.number,runId:p.runId,
+    contentDecision:content.decision,technicalDecision:technical.decision,continuationRound:true};
+};
+const observedFrozenHint = (p, state, evidenceRoot) => {
+  if(p?.currentEvidenceDirectory!==undefined||p?.resume?.evidenceDirectory!==undefined)return observedRefrozenHint(p,state,evidenceRoot);
+  const round=state.collectionRound, e={safeCheckpoint:evidenceHint(round?.closeout,evidenceRoot),
+    freeze:evidenceHint(p?.freeze,evidenceRoot),contentReview:evidenceHint(p?.contentReviewPartial,evidenceRoot),
+    technicalReview:evidenceHint(p?.technicalReviewPartial,evidenceRoot),processingManifest:evidenceHint(round?.processingManifest,evidenceRoot)};
+  const fail=problem=>({mode:'checkpoint_mismatch_inspect_only',checkpointSchema:'observed_frozen_partial_closeout_v1',evidence:e,problem});
+  const same=(a,b)=>a?.path===b?.path&&a?.sha256===b?.sha256&&typeof b?.sha256==='string';
+  const read=hint=>{if(hint?.status!=='verified')return undefined;try{const raw=readFileSync(join(evidenceRoot,hint.relativePath));
+    if(raw.length>2*1024*1024||createHash('sha256').update(raw).digest('hex')!==hint.sha256)return undefined;return JSON.parse(raw);}catch{return undefined;}};
+  const commit=v=>typeof v==='string'&&/^[a-f0-9]{40}$/.test(v),digest=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+  const head=p.headSha,base=p.baseCommit,publicationDigest=p.publicationDigest;
+  if(p.stage!=='frozen'||p.status!=='frozen_independent_review_incomplete'||p.resume?.mode!=='resume_frozen_content_review_incomplete'
+    ||p.resume?.automatic!==true||p.resume?.requiresUser!==false||p.requiresUser!==false||p.publishedOrCounted!==false||p.roundClosed!==true
+    ||!Number.isSafeInteger(p.freezeCount)||p.freezeCount<1||p.freezeCount>2||!commit(head)||!commit(base)||head===base||!digest(publicationDigest)
+    ||!Number.isSafeInteger(p.pr?.number)||p.pr.number<1||p.pr?.state!=='OPEN'||p.pr?.isDraft!==true||p.pr?.headSha!==head
+    ||typeof p.runId!=='string'||!p.runId||typeof p.idempotencyKey!=='string'||!p.idempotencyKey
+    ||round?.day!==p.day||round?.session!==p.session||round?.directory!==p.directory||round?.roundClosed!==true
+    ||round?.status!=='closed_wrap_up_frozen_independent_review_incomplete'||round?.publications!==0||round?.completed!==0)
+    return fail('observed_frozen_flags_inconsistent');
+  const closeout=read(e.safeCheckpoint), freeze=read(e.freeze), content=read(e.contentReview), technical=read(e.technicalReview);
+  if(!closeout||!freeze||!content||!technical||Object.values(e).some(h=>h.status!=='verified'))return fail('observed_frozen_receipt_unreadable');
+  for(const [name,ref] of Object.entries({finalQuestionLedger:closeout.questionLedger,historyPrepared:closeout.historyPrepared,
+    historyPublishedAuthoritativeUnchanged:closeout.historyPublishedAuthoritativeUnchanged,verification:closeout.verification,
+    sourceReview:closeout.sourceReview,nativeTerminal:freeze.nativeTerminal,sourceEvidence:freeze.sourceEvidence?.[0]}))e[name]=evidenceHint(ref,evidenceRoot);
+  if(Object.values(e).some(h=>h.status!=='verified'))return fail('observed_frozen_evidence_mismatch');
+  const src=read(e.sourceReview),native=read(e.nativeTerminal);
+  if(closeout.schemaVersion!==1||closeout.kind!=='collection-round-closeout'||closeout.status!==round.status
+    ||closeout.day!==p.day||closeout.session!==p.session||closeout.publications!==0||closeout.endToEndCompleted!==0
+    ||closeout.wrapUpObserved!==true||closeout.requiresUser!==false||closeout.runId!==p.runId||closeout.idempotencyKey!==p.idempotencyKey
+    ||closeout.baseCommit!==base||closeout.reviewedHeadSha!==head||closeout.publicationDigest!==publicationDigest
+    ||closeout.pr?.number!==p.pr.number||closeout.pr?.headSha!==head||closeout.pr?.state!=='OPEN'||closeout.pr?.isDraft!==true
+    ||!same(closeout.freeze,p.freeze)||!same(closeout.contentReviewPartial,p.contentReviewPartial)||!same(closeout.technicalReviewPartial,p.technicalReviewPartial)
+    ||!same(closeout.processingManifest,round.processingManifest)||state.sourceHistoryPath!==closeout.historyPublishedAuthoritativeUnchanged?.path
+    ||freeze.baseCommit!==base||freeze.reviewedHeadSha!==head||freeze.publicationDigest!==publicationDigest
+    ||!same(freeze.history,closeout.historyPrepared)||!same(freeze.questionLedger,closeout.questionLedger)
+    ||!same(freeze.processingManifest,closeout.processingManifest)||!same(freeze.sourceReview,closeout.sourceReview)
+    ||!Array.isArray(freeze.sourceEvidence)||freeze.sourceEvidence.length!==1||freeze.sourceEvidence[0].sourceId!==closeout.sourceId
+    ||src?.status!=='approved'||src?.runId!==p.runId||src?.sourceId!==closeout.sourceId
+    ||native?.run?.id!==p.runId||native.run.status!=='completed'||!Array.isArray(native.run.deliveryIds)||native.run.deliveryIds.length!==1||native.run.deliveryIds[0]!==closeout.sourceId
+    ||content.decision!=='partial'||content.status!=='PARTIAL_WRAPUP_REQUIRED'||content.approved!==false
+    ||content.reviewedHeadSha!==head||content.reviewedBaseSha!==base||content.publicationDigest!==publicationDigest||!same(content.freeze,p.freeze)
+    ||technical.decision!=='not_approved'||technical.status!=='partial_wrap_up'||technical.candidateCommit!==head
+    ||technical.baseCommit!==base||technical.publicationDigest!==publicationDigest||!same(technical.freeze,p.freeze)
+    ||!Array.isArray(closeout.notPerformed)||!['owner release intent','merge','sync'].every(k=>closeout.notPerformed.includes(k)))
+    return fail('observed_frozen_receipt_identity_inconsistent');
+  return {mode:'resume_frozen_content_review_incomplete',checkpointSchema:'observed_frozen_partial_closeout_v1',evidence:e,
+    baseCommit:base,candidateCommit:head,publicationDigest,prNumber:p.pr.number,runId:p.runId,
+    contentDecision:content.decision,technicalDecision:technical.decision};
+};
 const resumeEvidenceHint = publication => {
   const frozen = publication?.stage === 'frozen_content_review_incomplete';
   const ready=publication?.stage==='draft_ready_for_freeze';
@@ -251,10 +388,14 @@ const checkpointHint = () => {
     if (!state || typeof state !== 'object' || Array.isArray(state)) return { available: false };
     const publication = state.activeCollectionPublication;
     let resume;
-    try { resume = resumeEvidenceHint(publication); } catch {
+    try {
+      resume = observedFrozenShape(publication)
+        ? observedFrozenHint(publication,state,dirname(realpathSync(stateFile)))
+        : resumeEvidenceHint(publication);
+    } catch {
       // An identified saved stage with malformed evidence must not fall back to
       // the generic discovery prompt. Unknown/missing state retains old behavior.
-      if (['draft_weights_pending', 'frozen_content_review_incomplete','draft_ready_for_freeze'].includes(publication?.stage)) {
+      if (observedFrozenShape(publication)||['draft_weights_pending', 'frozen_content_review_incomplete','draft_ready_for_freeze'].includes(publication?.stage)) {
         resume = { mode: 'checkpoint_mismatch_inspect_only', problem: 'checkpoint_evidence_unreadable' };
       }
     }
@@ -280,8 +421,9 @@ const checkpointBlockReason = hint => {
   if (resume?.mode !== 'checkpoint_mismatch_inspect_only') return undefined;
   const e = resume.evidence ?? {};
   const refs = [['draft', e.draft], ['processingManifest', e.processingManifest], ['safeCheckpoint', e.safeCheckpoint],
-    ...['freeze', 'finalQuestionLedger', 'actualSkillExecutionTrace', 'ci', 'contentReview', 'technicalReview','historyPrepared','nativeTerminal','weightPreparation','treeValidation','fullTests','targetedRecheck']
+    ...['freeze', 'finalQuestionLedger', 'actualSkillExecutionTrace', 'ci', 'contentReview', 'technicalReview','historyPrepared','historyPublishedAuthoritativeUnchanged','verification','sourceReview','sourceEvidence','nativeTerminal','weightPreparation','treeValidation','fullTests','targetedRecheck']
       .filter(name => Object.hasOwn(e, name)).map(name => [name, e[name]]),
+    ...Object.keys(e).filter(name=>/^(content|technical)Audit[0-3]$/.test(name)).map(name=>[name,e[name]]),
     ...(e.sourceReviews ?? []).map((r, i) => [`sourceReviews[${i}]`, r.sourceReview]),
     ...(e.rejectedReviews ?? []).map((r, i) => [`rejectedReviews[${i}]`, r.sourceReview]),
     ...(e.draftFiles??[]).map((r,i)=>[`draftFiles[${i}]`,r])];
@@ -297,12 +439,14 @@ const makePrompt = () => {
   const blocked = checkpointBlockReason(current);
   if (blocked) return { blocked };
   // This opt-out only disables advisory context; it cannot bypass SHA verification.
-  if (process.env.NOWCODER_COLLECTION_CHECKPOINT_HINT === 'off' && current.resume?.mode!=='resume_draft_ready_for_freeze') return { prompt: base };
+  if (process.env.NOWCODER_COLLECTION_CHECKPOINT_HINT === 'off' && current.resume?.mode!=='resume_draft_ready_for_freeze' && current.resume?.checkpointSchema!=='observed_frozen_partial_closeout_v1') return { prompt: base };
   const hint = JSON.stringify(current);
   return { prompt: `${base}\n\n<current_checkpoint_readonly>\n${hint}\n</current_checkpoint_readonly>\n上述仅是本次启动时的只读阶段提示，不是授权或审核证据。先核实权威状态、原run/PR、凭证哈希、当前实际加载pin和账户保护，再续接最早未完成阶段。已终验批次只做必要库存刷新，不重复加工/发布；不可跳过任何既有门禁，不另开并行写入。缺失或矛盾时仅取必要原始字段诊断。避免整份输出私账，逐阶段重新核对用量和状态。
 【与原有质量和预算规则同时适用的阶段纪律】
 - 若 resume.mode 为 resume_draft_ready_for_freeze，原草稿、逐题ledger、知识Skill回执、权重/反链、原生终态与源审已绑定完整closeout，尚未提交候选、冻结或独立终审。先核真实工作树HEAD/远端master、变更清单无新增漂移、逐一核证，已有权重和Skill只做必要no-op复查，不重建、不新增素材/preview/run，不把源审当发布批准。确认未变则冻结实际候选并做独立最终内容/技术审核，仍需全历史热度去重重投影和受影响兄弟稳定排序，随后原PR/CI/owner意图/合并/同步/PDF/DB/逐篇回读等原门禁。发现不一致只诊断/修正、重新冻结并独立复审。
 - 若 checkpoint 的 resume.mode 为 resume_draft_weights_pending，优先按原run、原草稿与处理manifest、原closeout和来源审查SHA续接权重/双向关联/目录树/逐题ledger及实际Skill执行回执；再冻结精确最终输入，独立最终内容和技术审查，按原PR、CI、同步、PDF和逐篇回读验收。不得新建 preview、native run 或重审未变的终态来源来填数量。如果标记 checkpoint_mismatch_inspect_only，先核实不一致的证据，不能把提示当成通过，更不能另找来源绕过。
+- 若 resume.checkpointSchema 为 observed_frozen_partial_closeout_v1，原实际冻结closeout及两份partial均核SHA/同源身份；它们只是原范围未完证据，不是任何发布批准。优先确认原PR、当前真实远端master及原冻结base；漂移时只以原候选与新base真实差异做受控rebase/refreeze、重新核权重与受影响兄弟排序及同新HEAD完整独立内容/技术审查，不改变原source/已准备历史/原回执。不得新建 preview、native run 或重复采集；旧冻结证据保留，未通过只收尾，不计数或新发现。
+- 若 resume.continuationRound 为 true，立即核当前远端master和PR head；同一冻结SHA、范围未漂移时，本轮已完成的4份内容/4份技术审计仅作为已pin的部分覆盖，按closeout的remaining补最终独立绑定审核，不重复运行已核的全历史重投影、PDF或长审计，不执行旧未执行的审核回执草稿充当批准；如有漂移或发现问题仍按前项受控重冻和完整审查。真实独立的新批准与全部正式发布门禁不变。
 - 若 resume.mode 为 resume_frozen_content_review_incomplete，按原冻结候选提交/摘要/PR、终态逐题ledger、Skill回执、CI和独立审核凭证续接。不要重建原稿、重复已核验的权重/绑定/Skill或重复采集。先核对实际远端head和base、冻结输入及凭证一致，独立内容审核以已核验内容审核及closeout记录的全部剩余事项为准（当前批次包括全历史热度去重重投影、受影响兄弟稳定排序），保留本次真实覆盖、必要补审及独立最终明确批准，既有 not_approved 不得当成通过。原有技术局部审核只在完全同SHA/范围且符合现行门禁时作其范围内证据，不是发布批准；若内容需修正则重新冻结并按现有规则复审。原冻结稿与权重经独立复核确实无需修正时，正式权重验证须为no-op；若发现实际问题，应修正、重新计算权重/绑定、冻结并复审。独立最终审查、原PR/CI、私有门禁、owner授权、同步/PDF/DB/逐篇回读及其他必需门禁无一减免。未过门禁不得合并、计数或发布；若证据或远端PR漂移，停止推进，诊断原批及凭证，不另开新来源。
 - 来源审查终态即关闭对应 worker（确认其已写真实receipt并返回，使用现有代理生命周期操作）；不把已完成审查者的长历史用于另一阶段，不为凑数量追问已拒来源。新阶段确需独立人审时，在输入齐备、冻结SHA明确且使用量允许后新建独立短上下文审查者，仅传必要范围、证据路径、SHA和具体待审问题；工具支持时不继承无关历史。源审与最终内容/技术审核职责仍独立，不能由准备者自行批准。
 - 默认每次工具输出不超过4000字：用脚本投影具体字段、计数、哈希和短错误；先列文件，必要时按指定段落读。不要反复 cat 全部 state、历史、完整目录、原始搜索/研究JSON或CI日志；逐篇完整源文与必要图像、技术材料仍须实际查看，可分段、明确覆盖，禁止省略。相同需要审查的图片用冻结路径/哈希定位，仅为审查必要时展示；不得因此取消独立核查。
