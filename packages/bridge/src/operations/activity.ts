@@ -119,9 +119,11 @@ export class NowcoderOperationsActivity {
         this.transport.assertAvailable();
         if (this.confirmAccount) {
           await this.assertSiteAccess();
-          owner = await this.confirmAccount(existing);
+          owner = await this.confirmAccount(existing, input.expectedOwner);
         }
       }
+      if (input.expectedOwner && !existing?.publicationAttempts?.some(a=>a.key===input.key) &&
+        (!owner || !matchesOwner(owner.binding,input.expectedOwner) || !owner.current())) throw new HttpError(409, 'COMMENT_ACCOUNT_MISMATCH', '预期评论账号未核实，未发送');
       const started = await this.store.beginPublication(id, input, randomUUID(), owner);
       if (!started.dispatch) return { id, revision: started.entry.revision, publication: started.publication };
       let result: NowcoderOperationResult;

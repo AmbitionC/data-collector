@@ -32,6 +32,23 @@ const reserved=(x,r)=>[x.sourceUrl,...(x.aliases??[])].some(u=>r.reserved.includ
 function coverage(c){return urlOk(c?.sourceUrl)&&safeText(c?.post?.title)&&safeText(c.post.body)&&Array.isArray(c.post.images)&&!c.post.images.length&&Array.isArray(c.comments)&&!c.comments.length&&c.coverage?.complete===true&&c.coverage.hasMore===false&&c.coverage.total===0&&c.coverage.observed===0&&Array.isArray(c.coverage.limitations)&&!c.coverage.limitations.length}
 function normalizedQuestion(q){return q.replace(/^\s*(?:[（(]\s*\d+\s*[)）]|\d+\s*[、.．)])\s*/u,'').replace(/&amp;/g,'&').replace(/&lt;/g,'<').replace(/&gt;/g,'>').trim()}
 export function exactSingleRoundGroups(body){const raw=[...body.matchAll(/<summary>([\s\S]*?)<\/summary>/gu)].map(m=>m[1].trim());if(!raw.length||raw.length>80||raw.some((s,i)=>{const n=s.match(/^\s*(?:[（(]\s*(\d+)\s*[)）]|(\d+)\s*[、.．)])/u);return !n||Number(n[1]??n[2])!==i+1||/<[^>]+>/u.test(s)}))return [];const groups=raw.map(normalizedQuestion);return groups.every(s=>safeText(s)&&s.length<=1000)?groups:[]}
+// A published heading is not a raw question group. This intentionally
+// supports only independently mapped, explicitly numbered original groups.
+export function exactLedgerGroups(sourceText,ledger,sid,articleKey,publicGroups){
+  if(typeof sourceText!=='string'||ledger?.schemaVersion!==1||ledger.kind!=='interview-question-ledger'||!Array.isArray(ledger.rows))return [];
+  const rows=ledger.rows.filter(x=>x.sourceId===sid&&x.articleKey===articleKey);if(rows.length!==1)return [];
+  const qs=rows[0].questions,marks=[...sourceText.matchAll(/^[ \t\u00a0]*(?:[（(]\s*(\d+)\s*[)）]|(\d+)[、.．）)])[ \t\u00a0]*/gmu)],cp=[...sourceText];
+  if(!Array.isArray(qs)||!qs.length||qs.length!==marks.length||qs.length!==publicGroups.length)return [];
+  const idx=n=>[...sourceText.slice(0,n)].length;
+  for(let i=0;i<qs.length;i++){
+    const q=qs[i],m=marks[i],n=Number(m[1]??m[2]),start=idx(m.index),body=idx(m.index+m[0].length),end=i+1<marks.length?idx(marks[i+1].index):cp.length;
+    const span=q.sourceSpan;
+    if(n!==i+1||q.sourceId!==sid||!Array.isArray(span)||span.length!==2||span.some(v=>!Number.isSafeInteger(v))||span[0]<start||span[1]>end||span[0]>=span[1]
+      ||cp.slice(span[0],span[1]).join('')!==q.sourceLiteral||span[0]>body&&cp.slice(body,span[0]).join('').trim()
+      ||cp.slice(span[1],end).join('').trim()||norm(q.publicQuestion)!==norm(publicGroups[i]))return [];
+  }
+  return publicGroups;
+}
 function treeLeaf(xs,key){for(const x of xs){if(x.key===key&&x.isLeaf)return x;const q=treeLeaf(x.children??[],key);if(q)return q;}return null;}
 export function createNormalPluginAdapter({home,root,policy,io,queuedArticles=async()=>[],now=Date.now}){
  const config=join(home,'.data-collector'),autopilot=join(config,'nowcoder-autopilot'),routePath=join(autopilot,'comments.route.json'),reports=join(config,'reports','nowcoder-daily-content'),library=join(home,'Documents','data-collector'),statePath=join(reports,'state.private.json');
@@ -55,19 +72,19 @@ export function createNormalPluginAdapter({home,root,policy,io,queuedArticles=as
   const index=(await io.run(['collect',x.url,'--wait','60000'],{raw:true})).trim();
   if(!beneath(library,index)||!index.endsWith('/index.md')||!dirname(index).split('/').at(-1).startsWith(x.sourceId+'-'))return [];
   const sourcePath=join(dirname(index),'source.json'),raw=await io.read(sourcePath),d=parse(raw).document;
-  if(!d||d.source!=='nowcoder'||d.canonicalUrl!==x.url||!safeText(d.title)||!safeText(d.text)||!safeText(d.author)||/^(匿名|未知|不详|unknown|anonymous)(用户)?$/iu.test(norm(d.author))||!Array.isArray(d.images)||d.images.length)fail('原帖正文/作者/配图当前不能完整核验');
+  if(!d||d.source!=='nowcoder'||d.canonicalUrl!==x.url||!safeText(d.title)||!safeText(d.text)||!safeText(d.author)||/^(匿名|未知|不详|unknown|anonymous)(用户)?$/iu.test(norm(d.author))||!Array.isArray(d.images)||d.images.length||d.sourceMetadata?.authorUidEvidence!=='visible_main_post_profile_anchor'||!/^\d{1,20}$/u.test(String(d.sourceMetadata?.authorUid??'')))fail('原帖正文/稳定作者UID/配图当前不能完整核验');
   const add=await io.run(['nowcoder','ops','add','--source',x.sourceId]);if(add.entry?.id!=='ops-'+x.sourceId||add.entry.status!=='queued'||add.entry.canonicalUrl!==x.url||add.entry.publicationAttempts?.length)return [];
   // Real Edge probe while original default route is still held. Chrome's
   // account probe uses only its existing article socket, never Edge.
   const ed=await commentOwner(add.entry.id,ROUTES.edge),ch=await chrome();
-  if([ed,ch].some(p=>norm(p.nickname)===norm(d.author)))fail('已知自有账号来源，不评论');
+  if([ed,ch].some(p=>p.userId===String(d.sourceMetadata.authorUid)||norm(p.nickname)===norm(d.author)))fail('已知自有账号来源，不评论');
   await routeFor(r.account);await routeCheck(r.account);await commentOwner(add.entry.id,r.account);
   const context=await io.run(['nowcoder','ops','context','--id',add.entry.id,'--pages','1']),c=context.sourceUntrusted;
   if(context.id!==add.entry.id||!sha(context.contextHash)||!sha(context.conversationHash)||!coverage(c)||c.sourceUrl!==x.url||norm(c.post.title)!==norm(d.title)||compact(c.post.body)!==compact(d.text)||now()-Date.parse(c.readAt)<0||now()-Date.parse(c.readAt)>1800000)fail('当前只支持完整零评论/零图语境，非零或未知须保留后续真实核验，不能据此评质量');
   const opPath=join(config,'nowcoder-operations',context.id+'.json'),op=await json(opPath);
   if(op.id!==context.id||op.sourceId!==x.sourceId||op.status!=='queued'||op.revision!==context.revision||op.contextHash!==context.contextHash||op.conversation?.hash!==context.conversationHash||op.publicationAttempts?.length)return [];
   const material=c.post.body, candidate={schemaVersion:1,kind:'reply',sourceUrl:x.url,aliases:[],material,materialSha256:hash(material),sourceReceiptSha256:'',approvedForModel:true,sourceReview:'verified_public',scope:'non_promotional',title:c.post.title,context:{titleState:'present',commentsComplete:true,hasImages:false,noOwnReply:true,noOwnSource:true,observedAt:c.readAt,contextSha256:context.conversationHash}};
-  return [await save(candidate,{schemaVersion:1,kind:'normal_plugin_public_source',basis:'original_plugin_observed_source_not_human_receipt',sourceUrl:x.url,sourceId:x.sourceId,sourcePath,sourceSha256:hash(raw),opPath,operationId:context.id,revision:context.revision,contextHash:context.contextHash,conversationHash:context.conversationHash,observedAt:c.readAt,authorStableUidVerified:false,authorDisplayNameDifferent:true,priorOwnSourceExcluded:true,zeroComments:true,materialSha256:candidate.materialSha256})];
+  return [await save(candidate,{schemaVersion:1,kind:'normal_plugin_public_source',basis:'original_plugin_observed_source_not_human_receipt',sourceUrl:x.url,sourceId:x.sourceId,sourcePath,sourceSha256:hash(raw),opPath,operationId:context.id,revision:context.revision,contextHash:context.contextHash,conversationHash:context.conversationHash,observedAt:c.readAt,authorStableUidVerified:true,authorUidSha256:hash(String(d.sourceMetadata.authorUid)),authorDisplayNameDifferent:true,priorOwnSourceExcluded:true,zeroComments:true,materialSha256:candidate.materialSha256})];
  }
  async function article(r){
   await idle();await limits('articles');await chrome();
@@ -86,17 +103,15 @@ export function createNormalPluginAdapter({home,root,policy,io,queuedArticles=as
    if(!b||!leaf||!singleRound(leaf.label)||!sha(b.articleSha256)||!x.publicFiles?.includes(b.path)||!/^interview\/[a-z0-9-]+\/[a-z0-9-]+\/[a-z0-9-]+\.md$/u.test(b.path))continue;
    const aliases=['https://font-end-journey-resources.oss-cn-hangzhou.aliyuncs.com/'+b.path,'https://www.agent-journey.cn/interview?activeKey='+x.articleKey];if(reserved({sourceUrl:x.url,aliases},r))continue;
    const br=await ref(b.review.receipt),bind=br.entries?.find(v=>v.articleKey===x.articleKey);if(br.schemaVersion!==1||br.kind!=='nowcoder-source-binding-review'||!br.reviewer||!br.reviewedAt||!bind||bind.path!==b.path||bind.decision!=='verified'||bind.articleSha256!==b.articleSha256||bind.sourceIds?.length!==1||bind.sourceIds[0]!==sid||bind.sourceSha256?.[sid]!==x.originalBodySha256)continue;
-   if(x.publicationReceipt){const t=await ref(x.publicationReceipt);if(!['end_to_end_verified','verified_end_to_end_same_commit'].includes(t.status)||!t.articleKeys?.includes(x.articleKey)||!t.sourceIds?.includes(sid)||!(t.databaseVerified>0))continue;const sr=[...(t.sourceReviews??[]),t.evidence?.sourceReview].find(v=>v?.path===x.sourceReviewPath);if(!sr)continue;await ref(sr);}
-   else if(x.publicationEvidence&&['sync','database','reader','posters','pdf'].every(k=>x.publicationEvidence[k]?.status==='verified'&&sha(x.publicationEvidence[k].sha256))){for(const k of ['sync','database','reader','posters','pdf'])await ref(x.publicationEvidence[k]);}
-   else continue;
+   if(!x.publicationReceipt)continue;const t=await ref(x.publicationReceipt);if(!['end_to_end_verified','verified_end_to_end_same_commit'].includes(t.status)||!t.articleKeys?.includes(x.articleKey)||!t.sourceIds?.includes(sid)||!(t.databaseVerified>0))continue;const sr=[...(t.sourceReviews??[]),t.evidence?.sourceReview].find(v=>v?.path===x.sourceReviewPath);if(!sr||!t.evidence?.questionLedger)continue;const review=await ref(sr),approvedLedger=await ref(t.evidence.questionLedger);
    const source=await ref({path:x.originalBodyEvidenceFile,sha256:x.originalBodySha256}),d=source.document;if(d?.canonicalUrl!==x.url||!singleRound(d.title)||!Array.isArray(d.images)||d.images.length)continue;
    if(!beneath(reports,x.sourceReviewPath))continue;
-   const review=await json(x.sourceReviewPath);if(!(review.status==='approved'||review.eligible===true)||review.sourceId!==sid||review.canonicalUrl&&review.canonicalUrl!==x.url)continue;
+   if(!(review.status==='approved'||review.eligible===true)||review.sourceId!==sid||review.canonicalUrl&&review.canonicalUrl!==x.url)continue;
    const local=await io.read(join(snapshot,b.path)),pub=await io.publicBody(b.path);if(hash(local)!==b.articleSha256||hash(pub)!==b.articleSha256)continue;
-   const groups=exactSingleRoundGroups(pub.toString()),title=leaf.label.split(/[：:]/u)[0].trim();if(!groups.length||!safeText(title)||!singleRound(title)||title.length>50)continue;
+   const groups=exactLedgerGroups(d.text,approvedLedger,sid,x.articleKey,exactSingleRoundGroups(pub.toString())),title=leaf.label.split(/[：:]/u)[0].trim();if(!groups.length||!safeText(title)||!singleRound(title)||title.length>50)continue;
    const material=['已发布单场面经，原题顺序如下：',...groups].join('\n');if(!safeText(material))continue;
    const c={schemaVersion:1,kind:'interview',sourceUrl:x.url,aliases,material,materialSha256:hash(material),sourceReceiptSha256:'',approvedForModel:true,sourceReview:'verified_public',scope:'non_promotional',title,sourceNote:groups.some(q=>/题干未记录|题面未记录|题面缺失|具体内容未记录/u.test(q))?'原记录中标出的缺失题干不补写。':'',questionGroups:groups};
-   return [await save(c,{schemaVersion:1,kind:'normal_published_interview_source',basis:'existing_authoritative_publication_and_verified_binding',sourceUrl:x.url,sourceId:sid,articlePath:b.path,articleSha256:b.articleSha256,sourceReviewPath:x.sourceReviewPath,sourceReviewSha256:hash(await io.read(x.sourceReviewPath)),historyPath:s.sourceHistoryPath,historySha256:s.sourceHistorySha256,projectionPath:pin.path,projectionSha256:pin.sha256,sourcePath:x.originalBodyEvidenceFile,sourceSha256:x.originalBodySha256,materialSha256:c.materialSha256})];
+   return [await save(c,{schemaVersion:1,kind:'normal_published_interview_source',basis:'existing_authoritative_publication_and_verified_binding',sourceUrl:x.url,sourceId:sid,articlePath:b.path,articleSha256:b.articleSha256,sourceReviewPath:x.sourceReviewPath,sourceReviewSha256:sr.sha256,historyPath:s.sourceHistoryPath,historySha256:s.sourceHistorySha256,projectionPath:pin.path,projectionSha256:pin.sha256,questionLedger:t.evidence.questionLedger,sourcePath:x.originalBodyEvidenceFile,sourceSha256:x.originalBodySha256,materialSha256:c.materialSha256})];
   }
   return [];
  }
@@ -111,7 +126,7 @@ export function createNormalPluginAdapter({home,root,policy,io,queuedArticles=as
    if(a.kind==='comments'){
     await routeCheck(a.account);await commentOwner(e.operationId,a.account);const op=await json(e.opPath);
     if(op.id!==e.operationId||op.revision!==e.revision||op.contextHash!==e.contextHash||op.conversation?.hash!==e.conversationHash||op.status!=='queued'||op.publicationAttempts?.length||!coverage(op.conversation.snapshot)||now()-Date.parse(e.observedAt)>1800000||now()-Date.parse(e.observedAt)<0||!op.conversation.snapshot.post.body.includes(a.draft.anchor))return null;
-   }else{await chrome();if(hash(await io.read(e.historyPath))!==e.historySha256||hash(await io.read(e.projectionPath))!==e.projectionSha256||hash(await io.read(e.sourceReviewPath))!==e.sourceReviewSha256||hash(await io.publicBody(e.articlePath))!==e.articleSha256)return null;}
+   }else{await chrome();if(hash(await io.read(e.historyPath))!==e.historySha256||hash(await io.read(e.projectionPath))!==e.projectionSha256||hash(await io.read(e.sourceReviewPath))!==e.sourceReviewSha256||hash(await io.read(e.questionLedger.path))!==e.questionLedger.sha256||hash(await io.publicBody(e.articlePath))!==e.articleSha256)return null;}
   }
   prepared={id:a.id,source:c.sourceReceiptSha256,draft:a.draftSha256,e};return {ok:true,account:a.account,draftSha256:a.draftSha256,sourceReceiptSha256:c.sourceReceiptSha256};
  }
@@ -124,7 +139,7 @@ export function createNormalPluginAdapter({home,root,policy,io,queuedArticles=as
    const saved=await io.run(['nowcoder','ops','draft','--file',p]),v=saved.entry;
    if(v?.id!==e.operationId||v.status!=='drafted'||v.contextHash!==e.contextHash||v.revision!==e.revision+1||v.publicationAttempts?.length)fail('original comment draft changed');
    const stored=await json(e.opPath);if(stored.drafts?.primary!==a.draft.body||stored.drafts.anchor!==a.draft.anchor||stored.draftConversationHash!==e.conversationHash)fail('stored comment draft drift');
-   const x=await io.run(['nowcoder','ops','publish','--id',v.id,'--revision',String(v.revision),'--key',key,'--send']),ap=x.publication;
+   const x=await io.run(['nowcoder','ops','publish','--id',v.id,'--revision',String(v.revision),'--key',key,'--browser',a.account.browser,'--account',a.account.accountId,'--since',ROUTES[a.account.browser].since,'--send']),ap=x.publication;
    if(ap?.state!=='published'||ap.evidence!=='observed'||ap.key!==key||!roleEq(ap.commentAccount,ROUTES[a.account.browser]))return {publication:ap};
    const y=await io.run(['nowcoder','ops','verify','--id',v.id,'--key',key,'--pages','1']),vp=y.publication;
    return {publication:{...ap,account:ap.commentAccount},verification:{...vp,account:vp?.commentAccount}};

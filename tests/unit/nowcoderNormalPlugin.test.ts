@@ -3,7 +3,7 @@ import {mkdtemp} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 // @ts-expect-error isolated ESM CLI
-import {createNormalPluginAdapter,exactSingleRoundGroups} from '../../scripts/nowcoder-normal-plugin.mjs';
+import {createNormalPluginAdapter,exactSingleRoundGroups,exactLedgerGroups} from '../../scripts/nowcoder-normal-plugin.mjs';
 // @ts-expect-error isolated ESM CLI
 import {runReviewTick,hashText} from '../../scripts/nowcoder-review-queue.mjs';
 const time=Date.parse('2026-12-29T03:15:00Z'), now=()=>time;
@@ -21,7 +21,7 @@ function fixture(fault:string){
  const files=new Map<string,Buffer>(), calls:string[][]=[];let sends=0;
  const set=(p:string,x:any)=>files.set(p,Buffer.from(JSON.stringify(x)));
  set(route,edge);
- set(source,{document:{source:'nowcoder',canonicalUrl:url,title,text:body,author:fault==='own-source'?'edge fixture':'anonymous external',images:[]}});
+ set(source,{document:{source:'nowcoder',canonicalUrl:url,title,text:body,author:fault==='own-source'?'edge fixture':'external fixture',images:[],sourceMetadata:fault==='missing-author-uid'?{}:{authorUid:['own-source','renamed-own-source'].includes(fault)?edge.accountId:'777777',authorUidEvidence:'visible_main_post_profile_anchor'}}});
  const context={sourceUrl:url,readAt:new Date(time).toISOString(),post:{title,body,images:[]},comments:fault==='nonzero-comments'?[{text:'已有评论'}]:[],coverage:{complete:true,hasMore:false,total:fault==='nonzero-comments'?1:0,observed:fault==='nonzero-comments'?1:0,limitations:[]}};
  const opEntry={id,sourceId:sid,status:'queued',revision:2,canonicalUrl:url,contextHash:'c'.repeat(64),conversation:{hash:'d'.repeat(64),snapshot:context},publicationAttempts:[]};
  const who=(a:any)=>({userId:a.accountId,nickname:a.browser+' fixture',profileUrl:'https://www.nowcoder.com/users/'+a.accountId,observedAt:new Date(time).toISOString()});
@@ -38,8 +38,8 @@ function fixture(fault:string){
    if(args[0]==='collect')return source.replace('source.json','index.md')+'\n';
    if(a==='add'){set(op,{...opEntry,revision:1});return {entry:{...opEntry,revision:1}}}
    if(a==='context'){set(op,opEntry);return {id,revision:2,contextHash:opEntry.contextHash,conversationHash:opEntry.conversation.hash,sourceUntrusted:context};}
-   if(a==='draft'){const d=JSON.parse(files.get(args[4])!.toString());const e={...opEntry,status:'drafted',revision:3,drafts:d.drafts,draftConversationHash:d.conversationHash};set(op,e);return {entry:e};}
-   if(a==='publish'){sends++;if(fault==='uncertain')throw Error('ACK lost');const account=JSON.parse(files.get(route)!.toString());return {publication:{key:args[8],state:'published',evidence:'observed',replyUrl:'https://www.nowcoder.com/discuss/comment/999',commentAccount:account}}}
+   if(a==='draft'){const d=JSON.parse(files.get(args[4])!.toString());const e={...opEntry,status:'drafted',revision:3,drafts:d.drafts,draftConversationHash:d.conversationHash};set(op,e);if(fault==='route-switch-after-draft')set(route,chrome);return {entry:e};}
+   if(a==='publish'){const active=JSON.parse(files.get(route)!.toString());if(args[args.indexOf('--browser')+1]!==active.browser||args[args.indexOf('--account')+1]!==active.accountId||args[args.indexOf('--since')+1]!==active.since)throw Error('expected owner changed');sends++;if(fault==='uncertain')throw Error('ACK lost');const account=JSON.parse(files.get(route)!.toString());return {publication:{key:args[8],state:'published',evidence:'observed',replyUrl:'https://www.nowcoder.com/discuss/comment/999',commentAccount:account}}}
    if(a==='verify'){return {publication:{key:args[6],state:'published',evidence:'observed',replyUrl:'https://www.nowcoder.com/discuss/comment/999',commentAccount:JSON.parse(files.get(route)!.toString())}}}
    throw Error('unexpected fixture '+args.join(' '));
   },publicBody:async()=>{throw Error('no external read in comment fixture')}
@@ -47,16 +47,17 @@ function fixture(fault:string){
  return {home,root,io,calls,files,route,op,get sends(){return sends}};
 }
 describe('original normal plugin adapter with fake CLI only',()=>{
- it.each(['ok','chrome','own-source','nonzero-comments','wrong-owner','verification','collection-busy','uncertain'])('uses original source/owner/coverage/normal CLI sequence (%s)',async fault=>{
+ it.each(['ok','chrome','own-source','renamed-own-source','missing-author-uid','route-switch-after-draft','nonzero-comments','wrong-owner','verification','collection-busy','uncertain'])('uses original source/owner/coverage/normal CLI sequence (%s)',async fault=>{
   const f=fixture(fault), account=fault==='chrome'?chrome:edge,at=fault==='chrome'?Date.parse('2026-12-29T05:30:00Z'):time;
   // Fixture time is used for original evidence and current account observations.
   const a=createNormalPluginAdapter({home:f.home,root:f.root,policy,io:f.io,now});
   let c:any[]=[];try{c=await a.prepare({kind:'comments',slot:'2026-12-29-am',account,reserved:[],reservedIds:[],legacy:ledger()});}catch{}
-  if(!['ok','chrome','uncertain'].includes(fault)){expect(c).toHaveLength(0);expect(f.sends).toBe(0);await a.close();return;}
+  if(!['ok','chrome','uncertain','route-switch-after-draft'].includes(fault)){expect(c).toHaveLength(0);expect(f.sends).toBe(0);await a.close();return;}
   expect(c).toHaveLength(1);expect(c[0].context.commentsComplete).toBe(true);
   const draft={title,body:'旧请求取消后也要检查请求版本，防止晚到的数据覆盖新商圈。',anchor};
   const attempt={id:'a'.repeat(64),kind:'comments',account,draft,draftSha256:hashText(JSON.stringify(draft)),workflowMode:'future_normal',publicationKey:'normal-fixture-key'};
   const pre=await a.preflight(attempt,c[0]);expect(pre?.ok).toBe(true);
+  if(fault==='route-switch-after-draft'){await expect(a.send({attempt,candidate:c[0],key:attempt.publicationKey})).rejects.toThrow('expected owner changed');expect(f.sends).toBe(0);await expect(a.close()).rejects.toThrow('route changed externally');return;}
   if(fault==='uncertain')await expect(a.send({attempt,candidate:c[0],key:attempt.publicationKey})).rejects.toThrow('ACK lost');
   else {const out=await a.send({attempt,candidate:c[0],key:attempt.publicationKey});expect(out?.publication?.state).toBe('published');expect(out?.verification?.evidence).toBe('observed');expect(out?.publication?.account?.accountId).toBe(account.accountId);}
   expect(f.sends).toBe(1);await a.close();expect(JSON.parse(f.files.get(f.route)!.toString())).toEqual(edge);
@@ -64,6 +65,14 @@ describe('original normal plugin adapter with fake CLI only',()=>{
  it('preserves only exact contiguous published question groups',()=>{
    expect(exactSingleRoundGroups('<summary>（1）问题一？</summary><summary>（2）问题二？</summary>')).toEqual(['问题一？','问题二？']);
    expect(exactSingleRoundGroups('<summary>（1）问题一？</summary><summary>（3）问题二？</summary>')).toEqual([]);
+ });
+ it('preserves original Unicode codepoint span and refuses same-group splitting or raw reorder',()=>{
+  const text='1、🧪缓存锁、互斥锁区别？\n2、如何查慢查询？',groups=['🧪缓存锁、互斥锁区别？','如何查慢查询？'];
+  const rows=[{sourceId:sid,articleKey:'fixture',questions:groups.map(q=>{let start=[...text.slice(0,text.indexOf(q))].length;return {sourceId:sid,sourceSpan:[start,start+[...q].length],sourceLiteral:q,publicQuestion:q}})}];
+  const ledger={schemaVersion:1,kind:'interview-question-ledger',rows};
+  expect(exactLedgerGroups(text,ledger,sid,'fixture',groups)).toEqual(groups);
+  expect(exactLedgerGroups(text,ledger,sid,'fixture',['🧪缓存锁？','互斥锁区别？',groups[1]])).toEqual([]);
+  expect(exactLedgerGroups(text,ledger,sid,'fixture',groups.slice().reverse())).toEqual([]);
  });
  it('normal future slot reserves no-eligible before a second source search',async()=>{
    const root=await mkdtemp(join(tmpdir(),'normal-provider-'));let reads=0;
@@ -108,13 +117,15 @@ describe('normal article original preview/receipt boundary',()=>{
 });
 
 describe('normal incremental article source comes from active, exact authoritative evidence',()=>{
- it.each(['ok','stale-projection','public-drift','unverified-binding','multi-round'])('derives only real terminal single-round question groups (%s)',async fault=>{
+ it.each(['ok','stale-projection','public-drift','unverified-binding','multi-round','missing-ledger','split-group','bad-span'])('derives only real terminal single-round question groups (%s)',async fault=>{
   const home='/synthetic/home',root=home+'/.data-collector/nowcoder-review-only/test',reports=home+'/.data-collector/reports/nowcoder-daily-content',at=()=>Date.parse('2026-12-29T10:45:00Z');
   const files=new Map<string,Buffer>(),store=(p:string,v:any)=>{const b=Buffer.from(JSON.stringify(v));files.set(p,b);return {path:p,sha256:hashText(b.toString())}};
-  const commit='a'.repeat(40),key='baidu-base-2',path='interview/baidu/base/baidu-base-2.md',snapshot=reports+'/snapshot',source=store(reports+'/raw.json',{document:{canonicalUrl:url,title:fault==='multi-round'?'百度后端一二面':'百度后端一面',images:[]}}),
+  const rawText='1、缓存穿透怎么办？\n2、如何检测慢查询？', rawQuestions=['缓存穿透怎么办？','如何检测慢查询？'];
+  const commit='a'.repeat(40),key='baidu-base-2',path='interview/baidu/base/baidu-base-2.md',snapshot=reports+'/snapshot',source=store(reports+'/raw.json',{document:{canonicalUrl:url,title:fault==='multi-round'?'百度后端一二面':'百度后端一面',images:[],text:rawText}}),
    sourceReview=store(reports+'/source-review.json',{status:'approved',sourceId:sid,canonicalUrl:url}),
-   terminal=store(reports+'/terminal.json',{status:'end_to_end_verified',articleKeys:[key],sourceIds:[sid],databaseVerified:1,sourceReviews:[sourceReview]});
-  const article=Buffer.from('<details><summary>（1）缓存穿透怎么办？</summary></details>\n<details><summary>（2）如何检测慢查询？</summary></details>');files.set(snapshot+'/'+path,article);
+   questionLedger=store(reports+'/question-ledger.json',{schemaVersion:1,kind:'interview-question-ledger',rows:[{sourceId:sid,articleKey:key,questions:rawQuestions.map((q,i)=>{const start=[...rawText.slice(0,rawText.indexOf(q))].length;return {sourceId:sid,sourceSpan:[start+(fault==='bad-span'&&i===0?1:0),start+[...q].length],sourceLiteral:q,publicQuestion:q};})}]}),
+   terminal=store(reports+'/terminal.json',{evidence:fault==='missing-ledger'?{}:{questionLedger},status:'end_to_end_verified',articleKeys:[key],sourceIds:[sid],databaseVerified:1,sourceReviews:[sourceReview]});
+  const article=Buffer.from('<details><summary>（1）缓存穿透怎么办？</summary></details>\n<details><summary>（2）如何检测慢查询？</summary></details>'+(fault==='split-group'?'<details><summary>（3）额外拆组？</summary></details>':''));files.set(snapshot+'/'+path,article);
   const articleSha256=hashText(article.toString()),tree=store(snapshot+'/interview/_tree.json',[{key,isLeaf:true,label:'百度后端一面：缓存'}]);
   const review=store(reports+'/binding.json',{schemaVersion:1,kind:'nowcoder-source-binding-review',reviewer:'synthetic fixture',reviewedAt:new Date(at()).toISOString(),entries:[{articleKey:key,path,articleSha256,sourceIds:[sid],sourceSha256:{[sid]:source.sha256},decision:fault==='unverified-binding'?'not_verified':'verified'}]});
   const h=store(reports+'/history.json',{records:{[sid]:{status:'published',source:'nowcoder',url,originalBodyEvidenceFile:source.path,originalBodySha256:source.sha256,sourceReviewPath:sourceReview.path,evidenceGrade:'A',articleKey:key,publicFiles:[path],publicationReceipt:terminal,publishedAt:'2026-12-28T12:00:00Z'}}});

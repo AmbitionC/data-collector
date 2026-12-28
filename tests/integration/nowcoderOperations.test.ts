@@ -230,7 +230,18 @@ describe('private Nowcoder operations workflow', () => {
     const saved = JSON.parse(output).entry; output = '';
     expect(await runCli(['nowcoder', 'ops', 'account', '--id', entry.id, ...options], io)).toBe(1); // drafted source not accepted by read-only new probe
     expect(sent).toEqual(['comment-account','context']); output = ''; error = '';
-    const publishArgs = ['nowcoder', 'ops', 'publish', '--id', entry.id, '--revision', String(saved.revision), '--key', 'authorized-integration-001', ...options];
+    const future = ['nowcoder','ops','publish','--id',entry.id,'--revision',String(saved.revision),'--key','daily-normal-race-001','--send',...options];
+    expect(await runCli(future,io)).toBe(1);
+    expect(await runCli([...future,'--browser','edge'],io)).toBe(1);
+    const routeFile=join(c.configDir,'nowcoder-autopilot','comments.route.json'), originalRoute=await readFile(routeFile);
+    const expected=['--browser','edge','--account',testOwnerId,'--since','2026-01-01T00:00:00.000Z'];
+    await writeFile(routeFile,JSON.stringify({browser:'chrome',accountId:'999999',since:'2026-01-01T00:00:00.000Z'}));
+    expect(await runCli([...future,...expected],io)).toBe(1);
+    expect(sent).toEqual(['comment-account','context']);
+    const unchanged=JSON.parse(await readFile(join(c.configDir,'nowcoder-operations',entry.id+'.json'),'utf8'));
+    expect(unchanged.publicationAttempts??[]).toEqual([]);
+    await writeFile(routeFile,originalRoute);error='';output='';
+    const publishArgs = ['nowcoder', 'ops', 'publish', '--id', entry.id, '--revision', String(saved.revision), '--key', 'daily-normal-integration-001', ...expected, ...options];
     expect(await runCli(publishArgs, io)).toBe(1);
     expect(sent).toEqual(['comment-account','context']); error = '';
     expect(await runCli([...publishArgs, '--send'], io)).toBe(0);
@@ -239,7 +250,7 @@ describe('private Nowcoder operations workflow', () => {
     expect(await runCli([...publishArgs, '--send'], io)).toBe(0);
     expect(sent).toEqual(['comment-account','context', 'comment-account', 'publish']);
     output = '';
-    expect(await runCli(['nowcoder', 'ops', 'verify', '--id', entry.id, '--key', 'authorized-integration-001', ...options], io)).toBe(0);
+    expect(await runCli(['nowcoder', 'ops', 'verify', '--id', entry.id, '--key', 'daily-normal-integration-001', ...options], io)).toBe(0);
     expect(JSON.parse(output).publication).toMatchObject({ state: 'published', evidence: 'observed' });
     expect(sent).toEqual(['comment-account','context', 'comment-account', 'publish']);
     expect(error).toBe('');

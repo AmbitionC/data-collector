@@ -18,7 +18,7 @@ class OperationsRequestError extends Error {
 export async function runOperationsCli(args: string[], credentials: OperationsCredentials | (() => Promise<OperationsCredentials>), io: OperationsIo): Promise<number> {
   const action = args[2];
   const values = new Map<string, string>();
-  const allowed = new Set(['--source', '--id', '--file', '--port', '--config', '--library', '--query', '--limit', '--pages', '--revision', '--key', '--wait', '--attempt', '--check-url']);
+  const allowed = new Set(['--source', '--id', '--file', '--port', '--config', '--library', '--query', '--limit', '--pages', '--revision', '--key', '--wait', '--attempt', '--check-url', '--browser', '--account', '--since']);
   let send = false, verificationCompleted = false;
   for (let index = 3; index < args.length; index += 2) {
     const key = args[index], value = args[index + 1];
@@ -27,7 +27,7 @@ export async function runOperationsCli(args: string[], credentials: OperationsCr
     if (!key || !allowed.has(key) || !value || value.startsWith('--') || values.has(key)) throw new Error('牛客运营命令参数无效');
     values.set(key, value);
   }
-  const actionOptions: Record<string, string[]> = { list: [], add: ['--source'], brief: ['--id'], draft: ['--file'], search: ['--query', '--limit'], context: ['--id', '--pages'], account: ['--id'], publish: ['--id', '--revision', '--key'], verify: ['--id', '--key', '--pages'], workflow: ['--file', '--id', '--wait'], stats: ['--id'], limits: [], recovery: ['--attempt'], configure: ['--file'], resume: ['--id', '--check-url'], autopilot: [], 'autopilot-status': [] };
+  const actionOptions: Record<string, string[]> = { list: [], add: ['--source'], brief: ['--id'], draft: ['--file'], search: ['--query', '--limit'], context: ['--id', '--pages'], account: ['--id'], publish: ['--id', '--revision', '--key', '--browser', '--account', '--since'], verify: ['--id', '--key', '--pages'], workflow: ['--file', '--id', '--wait'], stats: ['--id'], limits: [], recovery: ['--attempt'], configure: ['--file'], resume: ['--id', '--check-url'], autopilot: [], 'autopilot-status': [] };
   if (!action || !actionOptions[action] || [...values.keys()].some(key => !['--port', '--config', '--library', ...actionOptions[action]!].includes(key)) || (send && action !== 'publish' && action !== 'workflow' && action !== 'autopilot') || (verificationCompleted && action !== 'resume')) throw new Error('牛客运营命令参数无效');
   if (action === 'resume' && !verificationCompleted) throw new Error('恢复需要确认已手动完成验证：--verification-completed');
   let loadedCredentials: OperationsCredentials | undefined;
@@ -136,7 +136,10 @@ export async function runOperationsCli(args: string[], credentials: OperationsCr
     if (!send) throw new Error('发送评论必须显式提供 --send；请先审阅已保存的草稿');
     const id = operationIdSchema.parse(values.get('--id'));
     const stored = await request(`/${id}`) as { entry: { contextHash: string } };
-    const input = operationPublishSchema.parse({ revision: Number(values.get('--revision')), contextHash: stored.entry.contextHash, key: values.get('--key'), send: true });
+    const ownerFields = ['--browser','--account','--since'].filter(k=>values.has(k));
+    if (ownerFields.length && ownerFields.length !== 3) throw new Error('评论预期账号须完整提供 --browser --account --since');
+    const input = operationPublishSchema.parse({ revision: Number(values.get('--revision')), contextHash: stored.entry.contextHash, key: values.get('--key'), send: true,
+      ...(ownerFields.length ? { expectedOwner: { browser: values.get('--browser'), accountId: values.get('--account'), since: values.get('--since') } } : {}) });
     result = await request(`/${id}/publish`, 'POST', input);
   } else if (action === 'list' && !values.has('--source') && !values.has('--id') && !values.has('--file')) {
     result = await request('');
@@ -151,7 +154,7 @@ export async function runOperationsCli(args: string[], credentials: OperationsCr
     result = await request(`/${draft.opportunityId}`, 'PUT', { revision: draft.revision, contextHash: draft.contextHash, drafts: draft.drafts,
       ...(draft.conversationHash ? { conversationHash: draft.conversationHash } : {}) });
   } else {
-    throw new Error('用法：nowcoder ops autopilot [--send] | autopilot-status | recovery [--attempt N] | limits | configure --file /absolute/policy.private.json | resume --id VERIFICATION_ID --verification-completed | workflow --file /absolute/request.private.json [--send] [--wait 600000] | workflow --id RUN_ID [--wait 600000] | stats --id RUN_ID | search --query 关键词 [--limit 10] | add --source ID | context --id ID [--pages 1] | brief --id ID | draft --file /absolute/draft.private.json | publish --id ID --revision N --key KEY --send | verify --id ID --key KEY [--pages 1] | list');
+    throw new Error('用法：nowcoder ops autopilot [--send] | autopilot-status | recovery [--attempt N] | limits | configure --file /absolute/policy.private.json | resume --id VERIFICATION_ID --verification-completed | workflow --file /absolute/request.private.json [--send] [--wait 600000] | workflow --id RUN_ID [--wait 600000] | stats --id RUN_ID | search --query 关键词 [--limit 10] | add --source ID | account --id ID | context --id ID [--pages 1] | brief --id ID | draft --file /absolute/draft.private.json | publish --id ID --revision N --key KEY --send | verify --id ID --key KEY [--pages 1] | list');
   }
   if ((action === 'add' || action === 'draft') && result && typeof result === 'object' && 'entry' in result) {
     const { body, conversation, ...entry } = (result as { entry: Record<string, unknown> }).entry;
