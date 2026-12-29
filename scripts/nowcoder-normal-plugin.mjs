@@ -145,10 +145,15 @@ export function createNormalPluginAdapter({home,root,policy,hotEvidenceSha256,io
   if(existing){const p=join(root,'evidence',existing.sourceReceiptSha256+'.json');if(hash(await io.read(p))!==existing.sourceReceiptSha256)fail('source receipt drift');receipts.set(existing.sourceReceiptSha256,{path:p,e:{kind:'normal_existing_public_source',sourceSha256:existing.sourceReceiptSha256}});return [existing]}
   const hot=await hotDiscussion(r);if(hot.length)return hot;
   const s=await json(statePath),pin=s.collectorIdentityProjection;
-  if(!pin||pin.refreshRequired!==false||pin.activeLoadedCommit!==pin.currentDefaultCommit||pin.publicInventoryMatchesCurrentDefault!==true||!sha(s.sourceHistorySha256)||!sha(pin.sha256))return [];
+  // Article selection uses an independently verified publication snapshot. The
+  // collector's active runtime pin is unrelated: only this exact article may
+  // proceed when its current public bytes still match its reviewed binding,
+  // original groups and end-to-end terminal evidence below.
+  if(!pin||!sha(s.sourceHistorySha256)||!sha(pin.sha256))return [];
   const h=await ref({path:s.sourceHistoryPath,sha256:s.sourceHistorySha256}),pr=await ref(pin),snapshot=pin.publishedInventory?.snapshot;
-  if(pr.published?.commit!==pin.activeLoadedCommit||!Array.isArray(pr.bindings)||!beneath(reports,snapshot))return [];
-  if(!beneath(reports,pin.auditPath))return [];const audit=await json(pin.auditPath);if(audit.complete!==true||audit.publishedCommit!==pin.activeLoadedCommit||audit.articles!==pr.bindings.length||audit.verifiedArticles!==audit.articles||audit.identities!==Object.keys(h.records??{}).length||!Array.isArray(audit.issues)||audit.issues.length||audit.projectionSha256!==undefined&&audit.projectionSha256!==pin.sha256)return [];
+  const reviewedCommit=pr.published?.commit;
+  if(!/^[a-f0-9]{40}$/u.test(reviewedCommit??'')||pin.publishedInventory?.commit!==reviewedCommit||!Array.isArray(pr.bindings)||!beneath(reports,snapshot))return [];
+  if(!beneath(reports,pin.auditPath))return [];const audit=await json(pin.auditPath);if(audit.complete!==true||audit.publishedCommit!==reviewedCommit||audit.articles!==pr.bindings.length||audit.verifiedArticles!==audit.articles||audit.identities!==Object.keys(h.records??{}).length||!Array.isArray(audit.issues)||audit.issues.length||audit.projectionSha256!==undefined&&audit.projectionSha256!==pin.sha256)return [];
   const treeBytes=await io.read(join(snapshot,'interview','_tree.json'));if(hash(treeBytes)!==pr.published.treeSha256)return [];
   const priority=new Set(queued.filter(c=>c.kind==='interview').map(c=>c.sourceUrl));
   const tree=parse(treeBytes),records=Object.entries(h.records??{}).filter(([,x])=>x.status==='published'&&x.source==='nowcoder'&&urlOk(x.url)&&x.originalBodyEvidenceFile&&sha(x.originalBodySha256)&&x.sourceReviewPath&&['A','B'].includes(x.evidenceGrade)).sort((a,b)=>Number(priority.has(b[1].url))-Number(priority.has(a[1].url))||String(b[1].publishedAt).localeCompare(String(a[1].publishedAt)));
@@ -166,7 +171,7 @@ export function createNormalPluginAdapter({home,root,policy,hotEvidenceSha256,io
    const prior=queued.filter(q=>q.kind==='interview'&&q.sourceUrl===x.url);if(prior.some(q=>!Array.isArray(q.questionGroups)||q.questionGroups.length!==groups.length||q.questionGroups.some((v,i)=>norm(v)!==norm(groups[i]))))continue;
    const material=['已发布单场面经，原题顺序如下：',...groups].join('\n');if(!safeText(material))continue;
    const c={schemaVersion:1,kind:'interview',sourceUrl:x.url,aliases,material,materialSha256:hash(material),sourceReceiptSha256:'',approvedForModel:true,sourceReview:'verified_public',scope:'non_promotional',title,sourceNote:groups.some(q=>/题干未记录|题面未记录|题面缺失|具体内容未记录/u.test(q))?'原记录中标出的缺失题干不补写。':'',questionGroups:groups};
-   return [await save(c,{schemaVersion:1,kind:'normal_published_interview_source',basis:'existing_authoritative_publication_and_verified_binding',sourceUrl:x.url,sourceId:sid,articlePath:b.path,articleSha256:b.articleSha256,sourceReviewPath:x.sourceReviewPath,sourceReviewSha256:sr.sha256,historyPath:s.sourceHistoryPath,historySha256:s.sourceHistorySha256,projectionPath:pin.path,projectionSha256:pin.sha256,questionLedger:t.evidence.questionLedger,sourcePath:x.originalBodyEvidenceFile,sourceSha256:x.originalBodySha256,materialSha256:c.materialSha256})];
+   return [await save(c,{schemaVersion:1,kind:'normal_published_interview_source',basis:'existing_authoritative_publication_and_verified_binding',sourceUrl:x.url,sourceId:sid,articlePath:b.path,articleSha256:b.articleSha256,sourceReviewPath:x.sourceReviewPath,sourceReviewSha256:sr.sha256,historyPath:s.sourceHistoryPath,historySha256:s.sourceHistorySha256,projectionPath:pin.path,projectionSha256:pin.sha256,reviewedPublicationCommit:reviewedCommit,questionLedger:t.evidence.questionLedger,sourcePath:x.originalBodyEvidenceFile,sourceSha256:x.originalBodySha256,materialSha256:c.materialSha256})];
   }
   return [];
  }
