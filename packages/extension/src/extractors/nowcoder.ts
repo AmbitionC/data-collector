@@ -355,6 +355,27 @@ function explicitAccessPageCode(document: Document): 'RATE_LIMITED' | 'AUTH_REQU
  * main-post author profile anchor can establish a stable public author ID. */
 function mainPostAuthorUid(primary: Element|null, author: string, url: URL): string|undefined {
   if (!primary || !author) return undefined;
+  // Current discuss details have a main author header alongside the post
+  // content, not inside it. The visible nickname anchor is a child of the
+  // nickname container. Restrict this to the single real main post/header.
+  const postBox=primary.closest('section.post-content-box');
+  const main=postBox?.closest('section.main-content-container');
+  if(main && /^\/discuss\/\d+\/?$/u.test(url.pathname)){
+    const unrelated='.js-comment-container,.comment-list,.comment-box,.subcomment-box,[class*="recommend"],[class*="sidebar"]';
+    const posts=[...main.querySelectorAll('section.post-content-box')].filter(e=>!isHidden(e)&&e.closest('section.main-content-container')===main);
+    const headers=[...main.querySelectorAll('section.main-user-top > header.content-user-info')].filter(e=>!isHidden(e)&&e.closest('section.main-content-container')===main&&!postBox?.contains(e)&&!e.closest(unrelated));
+    if(posts.length!==1||posts[0]!==postBox||headers.length!==1)return undefined;
+    const links=[...headers[0]!.querySelectorAll('.user-info-container .user-nickname a[href]')].filter(e=>!isHidden(e)&&!postBox?.contains(e)&&!e.closest(unrelated));
+    const ids=new Set<string>();
+    for(const link of links){
+      try{
+        const target=new URL(link.getAttribute('href')??'',url),match=target.pathname.match(/^\/users\/(\d{1,20})\/?$/u);
+        if(target.protocol!=='https:'||target.hostname!=='www.nowcoder.com'||target.username||target.password||target.port||!match)return undefined;
+        ids.add(match[1]!);
+      }catch{return undefined;}
+    }
+    return ids.size===1&&links.some(e=>elementText(e).trim()===author.trim())?[...ids][0]:undefined;
+  }
   const region = primary.closest('.feed-content-detail,.discuss-main,.post-content-box,article');
   if (!region) return undefined;
   const ids = new Map<string,Set<string>>();
