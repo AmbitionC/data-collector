@@ -61,7 +61,13 @@ export function createNormalPluginAdapter({home,root,policy,hotEvidenceSha256,io
  const receipts=new Map();let originalRoute=null,expectedRoute=null,prepared=null;
  const json=async(p,max)=>parse(await io.read(p,max));
  async function ref(x){if(!sha(x?.sha256)||!beneath(reports,x.path))fail('missing official source pin');const b=await io.read(x.path);if(hash(b)!==x.sha256)fail('official source pin drift');return parse(b)}
- async function idle(){if(!await io.missing(join(autopilot,'collection.lock')))fail('collection busy');const h=await io.health();if(!h.ok||!h.version||h.nowcoderOperationsActive||h.nowcoderArticlesActive||h.directedRunActive)fail('original Bridge busy');const r=await io.run(['nowcoder','ops','recovery']);if(r.status!=='ready'||r.requiresUser!==false||r.canPrepareNewWork!==true)fail('original recovery gate held')}
+ async function idle(kind='comments'){if(!await io.missing(join(autopilot,'collection.lock')))fail('collection busy');const h=await io.health();if(!h.ok||!h.version||h.nowcoderOperationsActive||h.nowcoderArticlesActive||h.directedRunActive)fail('original Bridge busy');const r=await io.run(['nowcoder','ops','recovery']);if(r.status==='ready'&&r.requiresUser===false&&r.canPrepareNewWork===true)return;
+  // This recovery API checks the comment ledger. Only a proven comment
+  // hourly/day quota wait may defer to the independent original article
+  // limits and Chrome account endpoint; all other recovery holds remain.
+  const l=r.limits,ar=h.articleRuntime,commentQuota=Number.isInteger(l?.policy?.maxPerHour)&&l.policy.maxPerHour>0&&Number.isInteger(l?.policy?.maxPer24Hours)&&l.policy.maxPer24Hours>0&&Number.isInteger(l?.usage?.lastHour)&&Number.isInteger(l?.usage?.last24Hours)&&(l.usage.lastHour>=l.policy.maxPerHour||l.usage.last24Hours>=l.policy.maxPer24Hours);
+  if(kind==='articles'&&r.status==='waiting'&&r.code==='PUBLISH_WAIT'&&r.requiresUser===false&&r.canPrepareNewWork===false&&r.verification===null&&l?.verification===null&&Number.isFinite(Date.parse(l.nextAllowedAt))&&Date.parse(l.nextAllowedAt)>now()&&commentQuota&&ar?.connected===true&&ar.browserFamily==='chrome'&&ar.active===false&&ar.version===h.version&&typeof h.buildId==='string'&&ar.buildId===h.buildId&&ar.capabilities?.includes('nowcoder-article-publishing-v1'))return;
+  fail('original recovery gate held')}
  async function limits(kind){const l=await io.run(['nowcoder',kind==='comments'?'ops':'articles','limits']);if(l.verification!==null||l.nextAllowedAt&&Date.parse(l.nextAllowedAt)>now()||!l.policy||!l.usage)fail('original limits held');if(!(l.policy.minIntervalMs>=120000))fail('original interval held');if(kind==='comments'&&(!(l.policy.maxPerHour>0&&l.policy.maxPerHour<=2&&l.policy.maxPer24Hours>0&&l.policy.maxPer24Hours<=15)||!(l.usage.lastHour<l.policy.maxPerHour&&l.usage.last24Hours<l.policy.maxPer24Hours)))fail('original comment limits held')}
  function identity(p,a){if(p.kind!=='account'||p.identity?.userId!==a.accountId||p.identity.profileUrl!=='https://www.nowcoder.com/users/'+a.accountId||!p.identity.nickname||!(now()-Date.parse(p.identity.observedAt)>=0&&now()-Date.parse(p.identity.observedAt)<=300000))fail('actual account not verified');return p.identity}
  async function chrome(){return identity(await io.run(['nowcoder','articles','account','--browser','chrome','--account','544222414']),ROUTES.chrome)}
@@ -120,7 +126,7 @@ export function createNormalPluginAdapter({home,root,policy,hotEvidenceSha256,io
   const seen=new Set();
   for(const x of candidates.slice(0,5)){
    if(seen.has(x.url))continue;seen.add(x.url);
-   await idle();await limits('articles');
+   await idle('articles');await limits('articles');
    const index=(await io.run(['collect',x.url,'--wait','60000'],{raw:true})).trim(),sid=sourceId(x.url);
    if(!beneath(library,index)||!index.endsWith('/index.md')||!dirname(index).split('/').at(-1).startsWith(sid+'-'))fail('original hot source path mismatch');
    const sourcePath=join(dirname(index),'source.json'),raw=await io.read(sourcePath),d=parse(raw).document;
@@ -136,7 +142,7 @@ export function createNormalPluginAdapter({home,root,policy,hotEvidenceSha256,io
   return [];
  }
  async function article(r){
-  await idle();await limits('articles');await chrome();
+  await idle('articles');await limits('articles');await chrome();
   // Preserve independently approved discussions. A historical human-review
   // interview receipt is not proof of raw question groups for normal mode.
   // Prioritize its source only through the same independently pinned raw ledger.
@@ -178,7 +184,7 @@ export function createNormalPluginAdapter({home,root,policy,hotEvidenceSha256,io
  async function prepare(r){return await(r.kind==='comments'?comment(r):article(r))}
  async function preflight(a,c){
   const item=receipts.get(c.sourceReceiptSha256);if(!item||hash(await io.read(item.path))!==c.sourceReceiptSha256)return null;
-  const e=item.e;await idle();await limits(a.kind);
+  const e=item.e;await idle(a.kind);await limits(a.kind);
   if(e.kind==='normal_existing_public_source'){
    const found=(await queuedArticles()).find(x=>x.sourceReceiptSha256===c.sourceReceiptSha256);if(!found||JSON.stringify(found)!==JSON.stringify(c))return null;await chrome();
   }else if(e.kind==='normal_existing_hot_discussion'){
@@ -194,7 +200,7 @@ export function createNormalPluginAdapter({home,root,policy,hotEvidenceSha256,io
  }
  async function send({attempt:a,candidate:c,key}){
   if(!prepared||prepared.id!==a.id||prepared.source!==c.sourceReceiptSha256||prepared.draft!==a.draftSha256||a.workflowMode!=='future_normal'||a.publicationKey!==key||!safeText(a.draft.body))fail('normal send not preflighted');
-  const e=prepared.e,p=join(root,'evidence','normal-draft-'+a.id+'.json');await idle();await limits(a.kind);
+  const e=prepared.e,p=join(root,'evidence','normal-draft-'+a.id+'.json');await idle(a.kind);await limits(a.kind);
   if(a.kind==='comments'){
    await routeCheck(a.account);await commentOwner(e.operationId,a.account);
    await io.atomic(p,Buffer.from(JSON.stringify({schemaVersion:1,opportunityId:e.operationId,revision:e.revision,contextHash:e.contextHash,conversationHash:e.conversationHash,drafts:{primary:a.draft.body,alternative:a.draft.body,tone:'contextual',anchor:a.draft.anchor,notes:'未来正常槽：原插件完整语境，原管理台账未见本人回复；独立双审；非推广。'}})));
