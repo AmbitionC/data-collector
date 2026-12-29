@@ -76,3 +76,12 @@ it.each(['stable','ambiguous','outside','hidden'])('captures only unique visible
  const doc=extractNowcoder(new JSDOM(html).window.document,URL_VALUE,NOW);
  expect(doc.sourceMetadata?.authorUid).toBe(mode==='stable'?'12345':undefined);
 });
+
+it.each(['stable','ambiguous','hidden','other-main','comment-only','two-headers'])('extracts only the real adjacent main author header (%s)',mode=>{
+ const link='<a href="/users/12345">外部作者</a>',other='<a href="/users/98765">外部作者</a>';
+ const header=(links:string)=>'<section class="main-user-top"><header class="content-user-info"><div class="user-info-container"><div class="user-nickname">'+links+'</div></div></header></section>';
+ const original=mode==='comment-only'?'':header(mode==='hidden'?'<div hidden>'+link+'</div>':link+(mode==='ambiguous'?other:''));
+ const source='<section class="main-content-container"><div>'+original+(mode==='two-headers'?header(other):'')+'</div><div><section class="post-content-box"><h1>真实面试问题</h1><div class="nc-slate-editor-content">面试中提到如何判断系统性能瓶颈，随后讨论数据库与缓存并发问题，如何处理比较好？</div></section></div><div class="comment-list">'+header(other)+'</div></section>'+(mode==='other-main'?'<section class="main-content-container">'+header(other)+'</section>':'');
+ const d=extractNowcoder(new JSDOM(source).window.document,URL_VALUE,NOW);
+ expect(d.sourceMetadata?.authorUid).toBe(['stable','other-main'].includes(mode)?'12345':undefined);
+});
