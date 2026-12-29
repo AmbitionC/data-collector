@@ -50,7 +50,7 @@ export function exactLedgerGroups(sourceText,ledger,sid,articleKey,publicGroups)
   return publicGroups;
 }
 function treeLeaf(xs,key){for(const x of xs){if(x.key===key&&x.isLeaf)return x;const q=treeLeaf(x.children??[],key);if(q)return q;}return null;}
-export function createNormalPluginAdapter({home,root,policy,io,queuedArticles=async()=>[],now=Date.now}){
+export function createNormalPluginAdapter({home,root,policy,hotEvidenceSha256,io,queuedArticles=async()=>[],now=Date.now}){
  const config=join(home,'.data-collector'),autopilot=join(config,'nowcoder-autopilot'),routePath=join(autopilot,'comments.route.json'),reports=join(config,'reports','nowcoder-daily-content'),library=join(home,'Documents','data-collector'),statePath=join(reports,'state.private.json');
  const receipts=new Map();let originalRoute=null,expectedRoute=null,prepared=null;
  const json=async(p,max)=>parse(await io.read(p,max));
@@ -97,6 +97,34 @@ export function createNormalPluginAdapter({home,root,policy,io,queuedArticles=as
   if(seen.size)fail('已查'+seen.size+'条，原文/作者UID/图片不合格'+rejected.source+'，本人来源'+rejected.own+'，既有机会/发送'+rejected.used+'，语境不足'+rejected.context+'；无合格候选，未发送');
   return [];
  }
+ // Use only the existing approved hot-topic pool (the Skill pins its file
+ // and observation). No fabricated interview terminal, no separate feed.
+ async function hotDiscussion(r){
+  if(!hotEvidenceSha256)return [];
+  const skillPath=join(home,'.codex','skills','ops-writing-guardrails','references','hot-post-evidence.md'),skill=await io.read(skillPath);
+  if(hash(skill)!==hotEvidenceSha256)fail('approved hot evidence changed');
+  const pins=[...skill.toString().matchAll(/\[topic-import-final\.private\.json\]\(([^)]+)\)，SHA256 `([a-f0-9]{64})`/gu)];
+  if(pins.length!==1||!beneath(join(home,'Documents','Codex'),pins[0][1]))return [];
+  const [,poolPath,poolSha]=pins[0],poolBytes=await io.read(poolPath);
+  if(hash(poolBytes)!==poolSha)fail('approved hot pool changed');
+  const pool=parse(poolBytes);if(!Array.isArray(pool)||pool.length>100)return [];
+  const candidates=pool.filter(x=>urlOk(x.url)&&/^https:\/\/www\.nowcoder\.com\/discuss\/\d+$/u.test(x.url)&&safeText(x.title)&&safeText(x.conflict)&&safeText(x.heat)&&Number.isFinite(Date.parse(x.observedAt))&&Date.parse(x.observedAt)<=now()&&!/本人既有|本账号旧帖/u.test(x.heat)&&!reserved({sourceUrl:x.url},r));
+  const seen=new Set();
+  for(const x of candidates.slice(0,5)){
+   if(seen.has(x.url))continue;seen.add(x.url);
+   await idle();await limits('articles');
+   const index=(await io.run(['collect',x.url,'--wait','60000'],{raw:true})).trim(),sid=sourceId(x.url);
+   if(!beneath(library,index)||!index.endsWith('/index.md')||!dirname(index).split('/').at(-1).startsWith(sid+'-'))fail('original hot source path mismatch');
+   const sourcePath=join(dirname(index),'source.json'),raw=await io.read(sourcePath),d=parse(raw).document;
+   if(!d||d.source!=='nowcoder'||d.canonicalUrl!==x.url)fail('original hot source identity mismatch');
+   if(!safeText(d.title)||!safeText(d.text)||!safeText(d.author)||d.truncated||d.sourceMetadata?.contentAccess!=='full'||!Array.isArray(d.images)||d.images.length||d.sourceMetadata?.authorUidEvidence!=='visible_main_post_profile_anchor'||!/^\d{1,20}$/u.test(String(d.sourceMetadata?.authorUid??''))||Object.values(ROUTES).some(a=>a.accountId===String(d.sourceMetadata.authorUid)))continue;
+   const material=['已核真实公开讨论原文（不要冒充作者或复述私人身份）：',d.text,'历史观察：'+x.observedAt+'；'+x.heat,'独立观点方向（不是实际作者事实）：'+x.conflict].join('\n');
+   if(!safeText(material))continue;
+   const c={schemaVersion:1,kind:'discussion',sourceUrl:x.url,aliases:[],material,materialSha256:hash(material),sourceReceiptSha256:'',approvedForModel:true,sourceReview:'verified_public',scope:'non_promotional',title:x.title};
+   return [await save(c,{schemaVersion:1,kind:'normal_existing_hot_discussion',basis:'approved_shared_hot_pool_and_original_plugin_read',sourceUrl:x.url,sourceId:sid,sourcePath,sourceSha256:hash(raw),authorUidSha256:hash(String(d.sourceMetadata.authorUid)),skillPath,skillSha256:hotEvidenceSha256,poolPath,poolSha256:poolSha,observedAt:x.observedAt,materialSha256:c.materialSha256})];
+  }
+  return [];
+ }
  async function article(r){
   await idle();await limits('articles');await chrome();
   // Preserve independently approved discussions. A historical human-review
@@ -105,6 +133,7 @@ export function createNormalPluginAdapter({home,root,policy,io,queuedArticles=as
   const queued=(await queuedArticles()).filter(c=>['interview','discussion'].includes(c.kind)&&!reserved(c,r));
   const existing=queued.find(c=>c.kind==='discussion');
   if(existing){const p=join(root,'evidence',existing.sourceReceiptSha256+'.json');if(hash(await io.read(p))!==existing.sourceReceiptSha256)fail('source receipt drift');receipts.set(existing.sourceReceiptSha256,{path:p,e:{kind:'normal_existing_public_source',sourceSha256:existing.sourceReceiptSha256}});return [existing]}
+  const hot=await hotDiscussion(r);if(hot.length)return hot;
   const s=await json(statePath),pin=s.collectorIdentityProjection;
   if(!pin||pin.refreshRequired!==false||pin.activeLoadedCommit!==pin.currentDefaultCommit||pin.publicInventoryMatchesCurrentDefault!==true||!sha(s.sourceHistorySha256)||!sha(pin.sha256))return [];
   const h=await ref({path:s.sourceHistoryPath,sha256:s.sourceHistorySha256}),pr=await ref(pin),snapshot=pin.publishedInventory?.snapshot;
@@ -137,6 +166,8 @@ export function createNormalPluginAdapter({home,root,policy,io,queuedArticles=as
   const e=item.e;await idle();await limits(a.kind);
   if(e.kind==='normal_existing_public_source'){
    const found=(await queuedArticles()).find(x=>x.sourceReceiptSha256===c.sourceReceiptSha256);if(!found||JSON.stringify(found)!==JSON.stringify(c))return null;await chrome();
+  }else if(e.kind==='normal_existing_hot_discussion'){
+   if(hash(await io.read(e.sourcePath))!==e.sourceSha256||hash(await io.read(e.skillPath))!==e.skillSha256||hash(await io.read(e.poolPath))!==e.poolSha256)return null;await chrome();
   }else{
    if(hash(await io.read(e.sourcePath))!==e.sourceSha256)return null;
    if(a.kind==='comments'){
