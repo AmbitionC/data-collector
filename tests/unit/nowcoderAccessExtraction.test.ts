@@ -68,3 +68,11 @@ it('stops an explicit login-only page without classifying a still-loading post a
   const document = new JSDOM('<title>登录 - 牛客网</title><form action="/login"><input type="password"><button>登录</button></form>').window.document;
   expect(() => extractNowcoder(document, URL_VALUE, NOW)).toThrowError(expect.objectContaining({ code: 'AUTH_REQUIRED' }));
 });
+
+it.each(['stable','ambiguous','outside','hidden'])('captures only unique visible main-post profile identity (%s)',mode=>{
+ const link='<a href="/users/12345" class="user-nickname"><span class="name-text">外部作者</span></a>';
+ const other='<a href="/users/98765" class="user-nickname"><span class="name-text">外部作者</span></a>';
+ const html='<div class="discuss-main"><h1>真实面试问题</h1>'+(mode==='outside'?'':mode==='hidden'?'<div hidden>'+link+'</div>':link)+(mode==='ambiguous'?other:'')+'<div class="feed-content-text">面试中提到如何判断系统性能瓶颈，随后讨论数据库与缓存并发问题，如何处理比较好？</div><div class="comment-list">'+other+'</div></div>'+(mode==='outside'?link:'');
+ const doc=extractNowcoder(new JSDOM(html).window.document,URL_VALUE,NOW);
+ expect(doc.sourceMetadata?.authorUid).toBe(mode==='stable'?'12345':undefined);
+});

@@ -351,6 +351,26 @@ function explicitAccessPageCode(document: Document): 'RATE_LIMITED' | 'AUTH_REQU
   return undefined;
 }
 
+/** The global historical nickname is not an identity. Only a unique visible
+ * main-post author profile anchor can establish a stable public author ID. */
+function mainPostAuthorUid(primary: Element|null, author: string, url: URL): string|undefined {
+  if (!primary || !author) return undefined;
+  const region = primary.closest('.feed-content-detail,.discuss-main,.post-content-box,article');
+  if (!region) return undefined;
+  const ids = new Map<string,Set<string>>();
+  for (const label of region.querySelectorAll(AUTHOR_SELECTORS.join(','))) {
+    if (primary.contains(label) || isHidden(label) || label.closest('.js-comment-container,.comment-list,.comment-box,.subcomment-box,[class*="recommend"],[class*="sidebar"]')) continue;
+    const link=label.closest('a[href]');
+    if(!link || !region.contains(link) || isHidden(link))continue;
+    try {
+      const target=new URL(link.getAttribute('href')??'',url);
+      const match=target.pathname.match(/^\/users\/(\d{1,20})\/?$/u);
+      if(target.protocol==='https:'&&target.hostname==='www.nowcoder.com'&&!target.username&&!target.password&&!target.port&&match){const id=match[1]!,names=ids.get(id)??new Set<string>();names.add(elementText(label).trim());ids.set(id,names);}
+    }catch{ /* unknown */ }
+  }
+  return ids.size===1&&[...ids.values()][0]?.has(author.trim())?[...ids.keys()][0]:undefined;
+}
+
 export function extractNowcoder(document: Document, url: URL, now: Clock) {
   const accessPageCode = explicitAccessPageCode(document);
   if (accessPageCode) {
@@ -394,6 +414,7 @@ export function extractNowcoder(document: Document, url: URL, now: Clock) {
     now(),
   ) ?? embedded?.createdAt;
   const contentAccess = contentAccessOf(document, content, primary);
+  const authorUid=mainPostAuthorUid(primary,author,url);
   return buildDocument({
     source: 'nowcoder',
     kind: 'post',
@@ -404,6 +425,6 @@ export function extractNowcoder(document: Document, url: URL, now: Clock) {
     ...(author ? { author } : {}),
     ...(publishedAt ? { publishedAt } : {}),
     ...(contentAccess !== 'full' ? { truncated: true } : {}),
-    sourceMetadata: { contentAccess },
+    sourceMetadata: { contentAccess, ...(authorUid ? { authorUid, authorUidEvidence: 'visible_main_post_profile_anchor' } : {}) },
   });
 }

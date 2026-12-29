@@ -13,7 +13,7 @@ import { listLibrary } from '../library/manage.js';
 import { projectOrganized } from '../library/storedDocument.js';
 import { atomicWriteText } from '../library/writer.js';
 import { HttpError } from '../server/http.js';
-import type { VerifiedCommentRoute } from './commentRoute.js';
+import { matchesOwner, type VerifiedCommentRoute } from './commentRoute.js';
 import type { PublicationAdmissionQueue } from './admission.js';
 
 const hash = (title: string, body: string) => createHash('sha256').update(`${title}\n${body}`).digest('hex');
@@ -195,6 +195,7 @@ export class NowcoderOperationsStore {
       const draftHash = createHash('sha256').update(entry.drafts?.primary ?? '').digest('hex');
       const prior = attempts.find(a => a.key === input.key);
       if (prior) {
+        if (input.expectedOwner && (!prior.commentAccount||!matchesOwner(prior.commentAccount,input.expectedOwner))) throw new HttpError(409, 'COMMENT_ACCOUNT_MISMATCH', '原发送键的评论账号不符');
         if (prior.draftHash !== draftHash || input.contextHash !== entry.contextHash || prior.requestedRevision !== input.revision) throw new HttpError(409, 'OPERATIONS_KEY_CONFLICT', '发送键已用于其他草稿或版本');
         return { entry, publication: prior, dispatch: false };
       }
@@ -206,6 +207,7 @@ export class NowcoderOperationsStore {
       // Admission and the durable attempt share this store's global serialization.
       // Existing-key inspection above never consumes another slot.
       await this.hooks.beforePublication?.(entry);
+      if (input.expectedOwner && (!owner||!matchesOwner(owner.binding,input.expectedOwner))) throw new HttpError(409, 'COMMENT_ACCOUNT_MISMATCH', '核验账号与本次预期账号不符，未发送');
       if (owner && !owner.current()) throw new HttpError(409, 'COMMENT_ROUTE_CHANGED', '核验后账号或插件连接已变化，未发送');
       const now = new Date().toISOString();
       const publication: OperationPublication = { ...(owner ? { commentAccount: owner.binding } : {}), key: input.key, requestId, draftHash, requestedRevision: input.revision, state: 'dispatching', createdAt: now, updatedAt: now };

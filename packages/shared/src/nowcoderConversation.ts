@@ -65,4 +65,5 @@ export type NowcoderOperationResult = z.infer<typeof nowcoderOperationResultSche
 export const operationPublishSchema = z.object({
   revision: z.number().int().positive(), contextHash: z.string().regex(/^[a-f0-9]{64}$/u),
   key: z.string().regex(/^[a-zA-Z0-9_-]{12,100}$/u), send: z.literal(true),
-}).strict();
+  expectedOwner: z.object({ browser: z.enum(['edge','chrome']), accountId: z.string().regex(/^[0-9]{1,20}$/u), since: z.iso.datetime() }).strict().optional(),
+}).strict().refine(v => !v.key.startsWith('daily-normal-') || !!v.expectedOwner, 'future normal comments require the exact approved owner');
