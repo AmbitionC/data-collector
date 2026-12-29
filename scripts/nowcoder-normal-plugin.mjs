@@ -55,6 +55,28 @@ export function exactLedgerGroups(sourceText,ledger,sid,articleKey,publicGroups)
   }
   return publicGroups;
 }
+// The extractor preserves explicit source list numbers in sanitized HTML
+// even when document.text flattens line breaks. Do not infer groups from
+// punctuation or site summary blocks; accept only an exact complete list.
+export function exactCapturedOrderedGroups(d){
+ if(typeof d?.html!=='string'||typeof d.text!=='string')return [];
+ const lists=[...d.html.matchAll(/<ol(?:\s[^>]*?)?>([\s\S]*?)<\/ol>/gu)];
+ if(lists.length!==1)return [];
+ const li=/<li\s+([^>]+)>([\s\S]*?)<\/li>/gu,items=[...lists[0][1].matchAll(li)];
+ if(!items.length||items.length>80||lists[0][1].replace(li,'').trim())return [];
+ const decode=t=>t.replace(/&(?:amp|lt|gt|quot|apos|nbsp|#\d+|#x[0-9a-f]+);/giu,m=>{const k=m.slice(1,-1);const names={amp:'&',lt:'<',gt:'>',quot:'"',apos:"'",nbsp:' '};if(k[0]==='#'){const n=k[1]?.toLowerCase()==='x'?parseInt(k.slice(2),16):Number(k.slice(1));try{return String.fromCodePoint(n)}catch{return m}}return names[k.toLowerCase()]??m});
+ let cursor=0;const groups=[];
+ for(let i=0;i<items.length;i++){
+  const [,attrs,html]=items[i],n=attrs.match(/(?:^|\s)value=["'](\d+)["'](?:\s|$)/u),level=attrs.match(/(?:^|\s)level=["'](\d+)["'](?:\s|$)/u);
+  if(!n||Number(n[1])!==i+1||level&&level[1]!=='1'||/<[^>]+>/u.test(html))return [];
+  const q=decode(html).trim();if(!safeText(q)||q.length>1000)return [];
+  const start=d.text.indexOf(q,cursor);if(start<0)return [];
+  const gap=d.text.slice(cursor,start).trim();if(i===0?!/^(?:面经[:：]?|题目[:：]?)?$/u.test(gap):!!gap)return [];
+  const end=start+q.length;groups.push({sourceGroup:i+1,sourceSpan:[[...d.text.slice(0,start)].length,[...d.text.slice(0,end)].length],sourceLiteral:q});cursor=end;
+ }
+ if(!/^(?:\s*#[^#\r\n]+#\s*)*$/u.test(d.text.slice(cursor)))return [];
+ return groups;
+}
 function treeLeaf(xs,key){for(const x of xs){if(x.key===key&&x.isLeaf)return x;const q=treeLeaf(x.children??[],key);if(q)return q;}return null;}
 export function createNormalPluginAdapter({home,root,policy,hotEvidenceSha256,io,queuedArticles=async()=>[],now=Date.now}){
  const config=join(home,'.data-collector'),autopilot=join(config,'nowcoder-autopilot'),routePath=join(autopilot,'comments.route.json'),reports=join(config,'reports','nowcoder-daily-content'),library=join(home,'Documents','data-collector'),statePath=join(reports,'state.private.json');
@@ -141,6 +163,31 @@ export function createNormalPluginAdapter({home,root,policy,hotEvidenceSha256,io
   }
   return [];
  }
+ async function independentArticle(r){
+  // Reuse Data Collector's existing public-capture catalogue, not the
+  // unrelated site publication queue. Filter metadata before reading sources.
+  const catalog=join(library,'_catalog','index.json');
+  if(await io.missing(catalog))return [];
+  const rows=await json(catalog,8*1024*1024);if(!Array.isArray(rows))return [];
+  const seen=new Set();let fresh=0;
+  const choices=rows.filter(x=>x?.source==='nowcoder'&&urlOk(x.url)&&x.id===sourceId(x.url)&&singleRound(x.title)&&/Agent|AI|大模型|全栈|后端/iu.test(x.title)&&safeText(x.title)&&!reserved({sourceUrl:x.url},r)&&typeof x.relativePath==='string'&&!isAbsolute(x.relativePath)&&!x.relativePath.split('/').includes('..')&&x.relativePath.startsWith('牛客网/')&&x.relativePath.endsWith('/index.md')&&dirname(x.relativePath).split('/').at(-1).startsWith(x.id+'-')).slice(0,20);
+  for(const x of choices){
+   if(seen.has(x.id))continue;seen.add(x.id);
+   const localPath=join(library,dirname(x.relativePath),'source.json');if(!beneath(library,localPath)||await io.missing(localPath))continue;
+   const old=(await json(localPath)).document;if(old?.source!=='nowcoder'||old.canonicalUrl!==x.url||old.sourceMetadata?.contentAccess!=='full'||!Array.isArray(old.images)||old.images.length||!exactCapturedOrderedGroups(old).length)continue;
+   if(fresh>=3)break;fresh++;
+   await idle('articles');await limits('articles');
+   const index=(await io.run(['collect',x.url,'--wait','60000'],{raw:true})).trim();if(!beneath(library,index)||!index.endsWith('/index.md')||!dirname(index).split('/').at(-1).startsWith(x.id+'-'))fail('original independent interview source path mismatch');
+   const sourcePath=join(dirname(index),'source.json'),raw=await io.read(sourcePath),d=parse(raw).document;
+   if(d?.source!=='nowcoder'||d.canonicalUrl!==x.url||!singleRound(d.title)||!safeText(d.title)||d.title.length>50||d.truncated||d.sourceMetadata?.contentAccess!=='full'||!Array.isArray(d.images)||d.images.length||d.sourceMetadata?.authorUidEvidence!=='visible_main_post_profile_anchor'||!/^\d{1,20}$/u.test(String(d.sourceMetadata.authorUid??''))||Object.values(ROUTES).some(a=>a.accountId===String(d.sourceMetadata.authorUid))||!Number.isFinite(Date.parse(d.publishedAt))||Date.parse(d.publishedAt)>now())continue;
+   const proof=exactCapturedOrderedGroups(d);if(!proof.length)continue;
+   const groups=proof.map(q=>q.sourceLiteral),date=new Date(Date.parse(d.publishedAt)+8*3600000).toISOString().slice(0,10),note='原帖发布于 '+date+'，以下按原记录 '+groups.length+' 组顺序列题。';
+   const material=['真实单场原帖（非本人亲历，不声称网站入库或当日面试）：',...groups].join('\n');if(!safeText(material))continue;
+   const c={schemaVersion:1,kind:'interview',sourceBasis:'independent_captured_single_round',sourceUrl:x.url,aliases:[],material,materialSha256:hash(material),sourceReceiptSha256:'',approvedForModel:true,sourceReview:'verified_public',scope:'non_promotional',title:d.title,sourceNote:note,questionGroups:groups};
+   return [await save(c,{schemaVersion:1,kind:'normal_independent_interview_source',basis:'original_public_capture_ordered_list_exact',sourceUrl:x.url,sourceId:x.id,sourcePath,sourceSha256:hash(raw),authorUidSha256:hash(String(d.sourceMetadata.authorUid)),publishedAt:d.publishedAt,sourceNote:note,groupProof:proof,materialSha256:c.materialSha256})];
+  }
+  return [];
+ }
  async function article(r){
   await idle('articles');await limits('articles');await chrome();
   // Preserve independently approved discussions. A historical human-review
@@ -150,6 +197,7 @@ export function createNormalPluginAdapter({home,root,policy,hotEvidenceSha256,io
   const existing=queued.find(c=>c.kind==='discussion');
   if(existing){const p=join(root,'evidence',existing.sourceReceiptSha256+'.json');if(hash(await io.read(p))!==existing.sourceReceiptSha256)fail('source receipt drift');receipts.set(existing.sourceReceiptSha256,{path:p,e:{kind:'normal_existing_public_source',sourceSha256:existing.sourceReceiptSha256}});return [existing]}
   const hot=await hotDiscussion(r);if(hot.length)return hot;
+  const independent=await independentArticle(r);if(independent.length)return independent;
   const s=await json(statePath),pin=s.collectorIdentityProjection;
   // Article selection uses an independently verified publication snapshot. The
   // collector's active runtime pin is unrelated: only this exact article may
@@ -189,6 +237,10 @@ export function createNormalPluginAdapter({home,root,policy,hotEvidenceSha256,io
    const found=(await queuedArticles()).find(x=>x.sourceReceiptSha256===c.sourceReceiptSha256);if(!found||JSON.stringify(found)!==JSON.stringify(c))return null;await chrome();
   }else if(e.kind==='normal_existing_hot_discussion'){
    if(hash(await io.read(e.sourcePath))!==e.sourceSha256||hash(await io.read(e.skillPath))!==e.skillSha256||hash(await io.read(e.poolPath))!==e.poolSha256||hash(String(c.writerBrief??''))!==e.writerBriefSha256)return null;await chrome();
+  }else if(e.kind==='normal_independent_interview_source'){
+   const raw=await io.read(e.sourcePath);if(hash(raw)!==e.sourceSha256)return null;const d=parse(raw).document,proof=exactCapturedOrderedGroups(d);
+   if(c.kind!=='interview'||c.sourceBasis!=='independent_captured_single_round'||c.aliases.length||c.sourceNote!==e.sourceNote||d?.canonicalUrl!==c.sourceUrl||d.title!==c.title||hash(String(d.sourceMetadata?.authorUid))!==e.authorUidSha256||d.publishedAt!==e.publishedAt||JSON.stringify(proof)!==JSON.stringify(e.groupProof)||JSON.stringify(proof.map(q=>q.sourceLiteral))!==JSON.stringify(c.questionGroups)||hash(c.material)!==e.materialSha256)return null;
+   await chrome();
   }else{
    if(hash(await io.read(e.sourcePath))!==e.sourceSha256)return null;
    if(a.kind==='comments'){

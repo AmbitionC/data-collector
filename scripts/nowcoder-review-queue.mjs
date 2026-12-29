@@ -24,7 +24,7 @@ function allowedAlias(raw){const u=new URL(canonical(raw));return nowcoder(raw)|
 export function sourceIdentities(x){return [...new Set([x.sourceUrl,...x.aliases].map(canonical))].sort();}
 export function validateCandidate(x,normal=false){
   if(!object(x)||x.schemaVersion!==1||!own(kinds,x.kind)||!nowcoder(x.sourceUrl)||!Array.isArray(x.aliases)||x.aliases.length>8||x.aliases.some(a=>!allowedAlias(a))
-    ||(x.kind!=='reply'&&!(normal&&x.kind==='discussion')&&x.aliases.length<1)||!text(x.material)||!sha(x.materialSha256)||hashText(x.material)!==x.materialSha256
+    ||(x.kind!=='reply'&&!(normal&&(x.kind==='discussion'||x.kind==='interview'&&x.sourceBasis==='independent_captured_single_round'))&&x.aliases.length<1)||!text(x.material)||!sha(x.materialSha256)||hashText(x.material)!==x.materialSha256
     ||!sha(x.sourceReceiptSha256)||x.approvedForModel!==true||x.sourceReview!=='verified_public'||x.scope!=='non_promotional'||own(x,'accountId')||own(x,'browser')
     ||!text(x.title,120))reject();
   if(normal&&x.kind==='discussion'&&own(x,'writerBrief')&&(!text(x.writerBrief,2000)||/(?:https?:\/\/|[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|(?<!\d)1[3-9]\d{9}(?!\d)|\/Users\/|身份证号|微信号)/iu.test(x.writerBrief)))reject('invalid discussion brief');

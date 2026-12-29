@@ -3,7 +3,7 @@ import {mkdtemp} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 // @ts-expect-error isolated ESM CLI
-import {createNormalPluginAdapter,exactSingleRoundGroups,exactLedgerGroups} from '../../scripts/nowcoder-normal-plugin.mjs';
+import {createNormalPluginAdapter,exactSingleRoundGroups,exactLedgerGroups,exactCapturedOrderedGroups} from '../../scripts/nowcoder-normal-plugin.mjs';
 // @ts-expect-error isolated ESM CLI
 import {runReviewTick,hashText,validateCandidate,legacyReservations} from '../../scripts/nowcoder-review-queue.mjs';
 const time=Date.parse('2026-12-29T03:15:00Z'), now=()=>time;
@@ -176,5 +176,30 @@ describe('existing approved hot topic discussion source',()=>{
   const draft={title:'新人如何请教',body:'先说明已经尝试过什么，再问同事是否方便给一个方向。'};
   const attempt={id:'a'.repeat(64),kind:'articles',account:chrome,draft,draftSha256:hashText(JSON.stringify(draft)),workflowMode:'future_normal',publicationKey:'normal-fixture-key'};
   const pre=await a.preflight(attempt,c[0]);expect(!!pre).toBe(fault==='ok');
+ });
+});
+
+describe('original captured ordered-list single interview independent of website publication',()=>{
+ it('reads actual list values, not punctuation or flattened line breaks',()=>{
+  const d={html:'<h3>面经：</h3><ol><li level="1" value="1">自我介绍</li><li level="1" value="2">🧪 缓存锁？互斥锁？</li></ol><p></p><a>#面经#</a>',text:'面经：自我介绍🧪 缓存锁？互斥锁？#面经#'};
+  const g=exactCapturedOrderedGroups(d);expect(g.map((x:any)=>x.sourceLiteral)).toEqual(['自我介绍','🧪 缓存锁？互斥锁？']);expect([...d.text].slice(...g[1].sourceSpan).join('')).toBe(g[1].sourceLiteral);
+  expect(exactCapturedOrderedGroups({...d,html:d.html.replace('value="2"','value="3"')})).toEqual([]);
+  expect(exactCapturedOrderedGroups({...d,html:d.html+'<ol><li value="1">另一面</li></ol>'})).toEqual([]);
+  expect(exactCapturedOrderedGroups({...d,text:d.text+'额外问题？'})).toEqual([]);
+  expect(exactCapturedOrderedGroups({...d,text:d.text.replace('互斥锁？','')})).toEqual([]);
+ });
+ it.each(['ok','used','own','image','incomplete','source-drift','note-drift'])('uses existing public catalogue evidence, no site history terminal (%s)',async fault=>{
+  const home='/synthetic/home',root=home+'/.data-collector/nowcoder-review-only/test',library=home+'/Documents/data-collector',at=()=>Date.parse('2026-12-29T10:45:00Z'),relativePath='牛客网/人工智能/2026/'+sid+'-fixture/index.md',source=library+'/'+relativePath.replace('index.md','source.json'),files=new Map<string,Buffer>(),calls:string[][]=[];
+  const catalog=[{source:'not-nowcoder',title:'private ignored',relativePath:'not-read'},{source:'nowcoder',id:sid,url,title:'大模型应用实习一面',relativePath}];
+  files.set(library+'/_catalog/index.json',Buffer.from(JSON.stringify(catalog)));
+  const doc={source:'nowcoder',canonicalUrl:url,title:'大模型应用实习一面',publishedAt:'2026-04-08T13:34:00Z',html:'<h3>面经：</h3><ol><li level="1" value="1">自我介绍</li><li level="1" value="2">缓存锁？互斥锁？</li></ol>',text:'面经：自我介绍缓存锁？互斥锁？',images:fault==='image'?[{}]:[],sourceMetadata:{contentAccess:fault==='incomplete'?'partial':'full',authorUidEvidence:'visible_main_post_profile_anchor',authorUid:fault==='own'?chrome.accountId:'777777'}};
+  files.set(source,Buffer.from(JSON.stringify({document:doc})));
+  const io={read:async(p:string)=>{const v=files.get(p);if(!v)throw Error('not found');return v},missing:async(p:string)=>!files.has(p),atomic:async(p:string,b:Buffer)=>{files.set(p,b)},mkdir:async()=>{},health:async()=>({ok:true,version:'fixture',nowcoderOperationsActive:false,nowcoderArticlesActive:false,directedRunActive:false}),publicBody:async()=>{throw Error('website not needed')},run:async(args:string[])=>{calls.push(args);if(args[0]==='collect')return source.replace('source.json','index.md');if(args[2]==='recovery')return {status:'ready',requiresUser:false,canPrepareNewWork:true};if(args[2]==='limits')return {verification:null,policy:{minIntervalMs:120000},usage:{last24Hours:0}};if(args[2]==='account')return {kind:'account',identity:{userId:chrome.accountId,nickname:'fixture',profileUrl:'https://www.nowcoder.com/users/'+chrome.accountId,observedAt:new Date(at()).toISOString()}};throw Error('unexpected') }};
+  const a=createNormalPluginAdapter({home,root,policy,io,now:at});let c:any[]=[];try{c=await a.prepare({kind:'articles',account:chrome,reserved:fault==='used'?[url]:[],reservedIds:[],legacy:{publishedTexts:[]}})}catch{}
+  if(!['ok','source-drift','note-drift'].includes(fault)){expect(c).toHaveLength(0);expect(calls.some(x=>x[2]==='publish')).toBe(false);return}
+  expect(c).toHaveLength(1);expect(c[0].sourceBasis).toBe('independent_captured_single_round');expect(c[0].questionGroups).toEqual(['自我介绍','缓存锁？互斥锁？']);expect(c[0].aliases).toEqual([]);expect(c[0].sourceNote).toContain('2026-04-08');expect(validateCandidate(c[0],true)).toEqual(c[0]);expect(()=>validateCandidate(c[0],false)).toThrow();
+  if(fault==='source-drift')files.set(source,Buffer.from('changed'));if(fault==='note-drift')c[0].sourceNote='伪造今日';
+  const draft={title:doc.title,body:'自我介绍'};const attempt={id:'a'.repeat(64),kind:'articles',account:chrome,draft,draftSha256:hashText(JSON.stringify(draft)),workflowMode:'future_normal',publicationKey:'normal-fixture-key'};
+  expect(!!await a.preflight(attempt,c[0])).toBe(fault==='ok');
  });
 });
