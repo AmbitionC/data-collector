@@ -120,8 +120,10 @@ export function createNormalPluginAdapter({home,root,policy,hotEvidenceSha256,io
    if(!safeText(d.title)||!safeText(d.text)||!safeText(d.author)||d.truncated||d.sourceMetadata?.contentAccess!=='full'||!Array.isArray(d.images)||d.images.length||d.sourceMetadata?.authorUidEvidence!=='visible_main_post_profile_anchor'||!/^\d{1,20}$/u.test(String(d.sourceMetadata?.authorUid??''))||Object.values(ROUTES).some(a=>a.accountId===String(d.sourceMetadata.authorUid)))continue;
    const material=['已核真实公开讨论原文（不要冒充作者或复述私人身份）：',d.text,'历史观察：'+x.observedAt+'；'+x.heat,'独立观点方向（不是实际作者事实）：'+x.conflict].join('\n');
    if(!safeText(material))continue;
-   const c={schemaVersion:1,kind:'discussion',sourceUrl:x.url,aliases:[],material,materialSha256:hash(material),sourceReceiptSha256:'',approvedForModel:true,sourceReview:'verified_public',scope:'non_promotional',title:x.title};
-   return [await save(c,{schemaVersion:1,kind:'normal_existing_hot_discussion',basis:'approved_shared_hot_pool_and_original_plugin_read',sourceUrl:x.url,sourceId:sid,sourcePath,sourceSha256:hash(raw),authorUidSha256:hash(String(d.sourceMetadata.authorUid)),skillPath,skillSha256:hotEvidenceSha256,poolPath,poolSha256:poolSha,observedAt:x.observedAt,materialSha256:c.materialSha256})];
+   const writerBrief=['已核选题矛盾与事实边界：'+x.conflict,'观察时间：'+x.observedAt+'（仅历史观察，不声称今日热榜；原作者自述或一般建议不当独立事实）'].join('\n');
+   if(!safeText(writerBrief))continue;
+   const c={schemaVersion:1,kind:'discussion',sourceUrl:x.url,aliases:[],material,materialSha256:hash(material),writerBrief,sourceReceiptSha256:'',approvedForModel:true,sourceReview:'verified_public',scope:'non_promotional',title:x.title};
+   return [await save(c,{schemaVersion:1,kind:'normal_existing_hot_discussion',basis:'approved_shared_hot_pool_and_original_plugin_read',sourceUrl:x.url,sourceId:sid,sourcePath,sourceSha256:hash(raw),authorUidSha256:hash(String(d.sourceMetadata.authorUid)),skillPath,skillSha256:hotEvidenceSha256,poolPath,poolSha256:poolSha,observedAt:x.observedAt,writerBriefSha256:hash(writerBrief),materialSha256:c.materialSha256})];
   }
   return [];
  }
@@ -167,7 +169,7 @@ export function createNormalPluginAdapter({home,root,policy,hotEvidenceSha256,io
   if(e.kind==='normal_existing_public_source'){
    const found=(await queuedArticles()).find(x=>x.sourceReceiptSha256===c.sourceReceiptSha256);if(!found||JSON.stringify(found)!==JSON.stringify(c))return null;await chrome();
   }else if(e.kind==='normal_existing_hot_discussion'){
-   if(hash(await io.read(e.sourcePath))!==e.sourceSha256||hash(await io.read(e.skillPath))!==e.skillSha256||hash(await io.read(e.poolPath))!==e.poolSha256)return null;await chrome();
+   if(hash(await io.read(e.sourcePath))!==e.sourceSha256||hash(await io.read(e.skillPath))!==e.skillSha256||hash(await io.read(e.poolPath))!==e.poolSha256||hash(String(c.writerBrief??''))!==e.writerBriefSha256)return null;await chrome();
   }else{
    if(hash(await io.read(e.sourcePath))!==e.sourceSha256)return null;
    if(a.kind==='comments'){

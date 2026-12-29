@@ -148,7 +148,7 @@ describe('normal incremental article source comes from active, exact authoritati
 
 
 describe('existing approved hot topic discussion source',()=>{
- it.each(['ok','pool-drift','own-uid','image','reserved','source-drift','old-own','unknown-uid'])('uses only pinned pool and original public source (%s)',async fault=>{
+ it.each(['ok','pool-drift','own-uid','image','reserved','source-drift','brief-drift','old-own','unknown-uid'])('uses only pinned pool and original public source (%s)',async fault=>{
   const home='/synthetic/home',root=home+'/.data-collector/nowcoder-review-only/test',files=new Map<string,Buffer>(),at=()=>Date.parse('2026-12-29T10:45:00Z');
   const poolPath=home+'/Documents/Codex/2026-12-28/Xhs-Feedback-Minimal/topic-import-final.private.json',skillPath=home+'/.codex/skills/ops-writing-guardrails/references/hot-post-evidence.md',sourcePath=home+'/Documents/data-collector/牛客网/'+sid+'-fixture/source.json';
   const pool=Buffer.from(JSON.stringify([{url,title:'新人如何请教',conflict:'新人独立解决与及时请教的取舍。',observedAt:'2026-12-28T14:43:22Z',heat:fault==='old-own'?'本人既有公开发布帖':'历史观察热榜，非今日'}]));
@@ -161,9 +161,10 @@ describe('existing approved hot topic discussion source',()=>{
    run:async(args:string[])=>{calls.push(args);if(args[0]==='collect')return sourcePath.replace('source.json','index.md');if(args[2]==='recovery')return {status:'ready',requiresUser:false,canPrepareNewWork:true};if(args[2]==='limits')return {verification:null,policy:{minIntervalMs:120000},usage:{last24Hours:0}};if(args[2]==='account')return {kind:'account',identity:{userId:chrome.accountId,nickname:'fixture',profileUrl:'https://www.nowcoder.com/users/'+chrome.accountId,observedAt:new Date(at()).toISOString()}};throw Error('unexpected call')}};
   const a=createNormalPluginAdapter({home,root,policy,hotEvidenceSha256:hashText(skill.toString()),io,now:at});let c:any[]=[];
   try{c=await a.prepare({kind:'articles',account:chrome,reserved:fault==='reserved'?[url]:[],reservedIds:[],legacy:{publishedTexts:[]}})}catch{}
-  if(!['ok','source-drift'].includes(fault)){expect(c).toHaveLength(0);expect(calls.some(v=>v[2]==='publish')).toBe(false);if(['pool-drift','reserved','old-own'].includes(fault))expect(calls.some(v=>v[0]==='collect')).toBe(false);return;}
-  expect(c).toHaveLength(1);expect(c[0].kind).toBe('discussion');expect(c[0].material).toContain('历史观察');expect(c[0].aliases).toEqual([]);
+  if(!['ok','source-drift','brief-drift'].includes(fault)){expect(c).toHaveLength(0);expect(calls.some(v=>v[2]==='publish')).toBe(false);if(['pool-drift','reserved','old-own'].includes(fault))expect(calls.some(v=>v[0]==='collect')).toBe(false);return;}
+  expect(c).toHaveLength(1);expect(c[0].kind).toBe('discussion');expect(c[0].material).toContain('历史观察');expect(c[0].writerBrief).toContain('新人独立解决');expect(c[0].writerBrief).not.toContain(doc.text);expect(c[0].aliases).toEqual([]);
   if(fault==='source-drift')files.set(sourcePath,Buffer.from('changed'));
+  if(fault==='brief-drift')c[0].writerBrief+='伪造观点';
   const draft={title:'新人如何请教',body:'先说明已经尝试过什么，再问同事是否方便给一个方向。'};
   const attempt={id:'a'.repeat(64),kind:'articles',account:chrome,draft,draftSha256:hashText(JSON.stringify(draft)),workflowMode:'future_normal',publicationKey:'normal-fixture-key'};
   const pre=await a.preflight(attempt,c[0]);expect(!!pre).toBe(fault==='ok');
