@@ -22,9 +22,9 @@ function canonical(raw) {
 function nowcoder(raw){const u=new URL(canonical(raw));return u.hostname==='www.nowcoder.com'&&/^\/(?:discuss\/\d+|feed\/main\/detail\/[a-f0-9]+)$/u.test(u.pathname);}
 function allowedAlias(raw){const u=new URL(canonical(raw));return nowcoder(raw)||(['www.agent-journey.cn','font-end-journey-resources.oss-cn-hangzhou.aliyuncs.com'].includes(u.hostname)&&(/^\/interview\/.+/u.test(u.pathname)||(u.hostname==='www.agent-journey.cn'&&u.pathname==='/interview'&&u.searchParams.has('activeKey'))));}
 export function sourceIdentities(x){return [...new Set([x.sourceUrl,...x.aliases].map(canonical))].sort();}
-export function validateCandidate(x){
+export function validateCandidate(x,normal=false){
   if(!object(x)||x.schemaVersion!==1||!own(kinds,x.kind)||!nowcoder(x.sourceUrl)||!Array.isArray(x.aliases)||x.aliases.length>8||x.aliases.some(a=>!allowedAlias(a))
-    ||(x.kind!=='reply'&&x.aliases.length<1)||!text(x.material)||!sha(x.materialSha256)||hashText(x.material)!==x.materialSha256
+    ||(x.kind!=='reply'&&!(normal&&x.kind==='discussion')&&x.aliases.length<1)||!text(x.material)||!sha(x.materialSha256)||hashText(x.material)!==x.materialSha256
     ||!sha(x.sourceReceiptSha256)||x.approvedForModel!==true||x.sourceReview!=='verified_public'||x.scope!=='non_promotional'||own(x,'accountId')||own(x,'browser')
     ||!text(x.title,120))reject();
   if(x.kind==='reply'&&(!object(x.context)||x.context.titleState!=='present'||x.context.commentsComplete!==true||x.context.hasImages!==false||x.context.noOwnReply!==true||x.context.noOwnSource!==true||!Number.isFinite(Date.parse(x.context.observedAt))||!sha(x.context.contextSha256)))reject('reply context is not complete/titled/text-only');
@@ -284,7 +284,7 @@ export async function runReviewTick({root,candidates,legacy,kind,slot,loadSkills
     try{supplied=normalPolicySha256&&normal.prepare?await normal.prepare({kind,slot,account:reviewAccount(kind,slot),reserved:[...reserved],reservedIds:[...reservedIds],legacy:old}):candidates;}
     catch(e){if(!normalSlotPath)throw e;const h={schemaVersion:1,slot,kind,account:reviewAccount(kind,slot),normalPolicySha256,state:'held',reason:String(e.message).slice(0,200),canPublish:false};await atomicJson(normalSlotPath,h);return h;}
     if(!Array.isArray(supplied)||supplied.length>1000)reject('invalid candidate supply');
-    const choices=supplied.map(validateCandidate).filter(approvedKind).filter(x=>(x.kind==='reply'?'comments':'articles')===kind);
+    const choices=supplied.map(x=>validateCandidate(x,!!normalPolicySha256)).filter(approvedKind).filter(x=>(x.kind==='reply'?'comments':'articles')===kind);
     const x=choices.find(c=>(c.kind!=='reply'||(now()-Date.parse(c.context.observedAt)>=0&&now()-Date.parse(c.context.observedAt)<=30*60_000))&&!sourceIdentities(c).some(u=>reserved.has(u)||sourceIdAliases(u).some(id=>reservedIds.has(id)))&&!reservedByLegacy(c,old));
     if(!x){
       if(normalSlotPath)await atomicJson(normalSlotPath,{schemaVersion:1,slot,kind,account:reviewAccount(kind,slot),normalPolicySha256,state:'no_eligible',canPublish:false});
@@ -422,7 +422,7 @@ async function cli(){
   let normal,result;
   if(normalMode){
     const {createNormalPluginAdapter,normalPluginIO}=await import('./nowcoder-normal-plugin.mjs');
-    normal=createNormalPluginAdapter({home,root,policy:config.normalAuthorization,io:normalPluginIO({home}),queuedArticles:async()=>(await readApprovedQueue(root)).filter(approvedKind)});normal.calibrate=model;
+    normal=createNormalPluginAdapter({home,root,policy:config.normalAuthorization,hotEvidenceSha256:config.skillPins['hot-evidence'],io:normalPluginIO({home}),queuedArticles:async()=>(await readApprovedQueue(root)).filter(approvedKind)});normal.calibrate=model;
   }
   try{result=await runReviewTick({root,candidates,legacy,...slot,loadSkills:x=>loadSkillBundle(x,{home,repoRoot,pins:config.skillPins,normalCalibration:normalMode}),generate:model,review:model,refreshLegacy:()=>readLegacy(configDir),...(normal?{normal}:{})});}
   finally{if(normal)await normal.close();}
