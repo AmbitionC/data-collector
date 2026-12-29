@@ -361,10 +361,11 @@ function mainPostAuthorUid(primary: Element|null, author: string, url: URL): str
   const postBox=primary.closest('section.post-content-box');
   const main=postBox?.closest('section.main-content-container');
   if(main && /^\/discuss\/\d+\/?$/u.test(url.pathname)){
+    const unrelated='.js-comment-container,.comment-list,.comment-box,.subcomment-box,[class*="recommend"],[class*="sidebar"]';
     const posts=[...main.querySelectorAll('section.post-content-box')].filter(e=>!isHidden(e)&&e.closest('section.main-content-container')===main);
-    const headers=[...main.querySelectorAll('section.main-user-top > header.content-user-info')].filter(e=>!isHidden(e)&&e.closest('section.main-content-container')===main&&!e.closest('.comment-list,.comment-box,.subcomment-box,[class*="recommend"],[class*="sidebar"]'));
+    const headers=[...main.querySelectorAll('section.main-user-top > header.content-user-info')].filter(e=>!isHidden(e)&&e.closest('section.main-content-container')===main&&!postBox?.contains(e)&&!e.closest(unrelated));
     if(posts.length!==1||posts[0]!==postBox||headers.length!==1)return undefined;
-    const links=[...headers[0]!.querySelectorAll('.user-info-container .user-nickname a[href]')].filter(e=>!isHidden(e));
+    const links=[...headers[0]!.querySelectorAll('.user-info-container .user-nickname a[href]')].filter(e=>!isHidden(e)&&!postBox?.contains(e)&&!e.closest(unrelated));
     const ids=new Set<string>();
     for(const link of links){
       try{
