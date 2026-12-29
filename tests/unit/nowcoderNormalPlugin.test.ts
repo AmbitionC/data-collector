@@ -24,6 +24,8 @@ function fixture(fault:string){
  set(source,{document:{source:'nowcoder',canonicalUrl:url,title,text:body,author:fault==='own-source'?'edge fixture':'external fixture',images:[],sourceMetadata:fault==='missing-author-uid'?{}:{authorUid:['own-source','renamed-own-source'].includes(fault)?edge.accountId:'777777',authorUidEvidence:'visible_main_post_profile_anchor'}}});
  const context={sourceUrl:url,readAt:new Date(time).toISOString(),post:{title,body,images:[]},comments:fault==='nonzero-comments'?[{text:'已有评论'}]:[],coverage:{complete:true,hasMore:false,total:fault==='nonzero-comments'?1:0,observed:fault==='nonzero-comments'?1:0,limitations:[]}};
  const opEntry={id,sourceId:sid,status:'queued',revision:2,canonicalUrl:url,contextHash:'c'.repeat(64),conversation:{hash:'d'.repeat(64),snapshot:context},publicationAttempts:[]};
+ const badUrl='https://www.nowcoder.com/discuss/123457',badId=hashText(badUrl).slice(0,12),badPath=home+'/Documents/data-collector/牛客网/'+badId+'-fixture/source.json';
+ if(['first-ineligible','first-network','all-ineligible'].includes(fault))set(badPath,{document:{source:'nowcoder',canonicalUrl:badUrl,title,text:body,author:'external',images:[{}],sourceMetadata:{}}});
  const who=(a:any)=>({userId:a.accountId,nickname:a.browser+' fixture',profileUrl:'https://www.nowcoder.com/users/'+a.accountId,observedAt:new Date(time).toISOString()});
  const io={
   read:async(p:string)=>{const v=files.get(p);if(!v)throw Error('missing '+p);return v},
@@ -34,8 +36,8 @@ function fixture(fault:string){
    if(a==='recovery')return {status:'ready',requiresUser:fault==='verification',canPrepareNewWork:true};
    if(a==='limits')return {verification:null,policy:{minIntervalMs:120000,maxPerHour:2,maxPer24Hours:15},usage:{lastHour:0,last24Hours:1}};
    if(a==='account'){const wanted=args[1]==='articles'?chrome:JSON.parse(files.get(route)!.toString());return {kind:'account',identity:who(fault==='wrong-owner'?{...wanted,accountId:'999'}:wanted),commentAccount:wanted};}
-   if(a==='search')return {candidates:[{sourceId:sid,url,title,publishedAt:new Date(time-1000).toISOString()}]};
-   if(args[0]==='collect')return source.replace('source.json','index.md')+'\n';
+   if(a==='search')return {candidates:[...(['first-ineligible','first-network','all-ineligible'].includes(fault)?[{sourceId:badId,url:badUrl,title,publishedAt:new Date(time-1000).toISOString()}]:[]),...(fault==='all-ineligible'?[]:[{sourceId:sid,url,title,publishedAt:new Date(time-1000).toISOString()}])]};
+   if(args[0]==='collect'){if(args[1]===badUrl&&fault==='first-network')throw Error('network failed');return (args[1]===badUrl?badPath:source).replace('source.json','index.md')+'\n';}
    if(a==='add'){set(op,{...opEntry,revision:1});return {entry:{...opEntry,revision:1}}}
    if(a==='context'){set(op,opEntry);return {id,revision:2,contextHash:opEntry.contextHash,conversationHash:opEntry.conversation.hash,sourceUntrusted:context};}
    if(a==='draft'){const d=JSON.parse(files.get(args[4])!.toString());const e={...opEntry,status:'drafted',revision:3,drafts:d.drafts,draftConversationHash:d.conversationHash};set(op,e);if(fault==='route-switch-after-draft')set(route,chrome);return {entry:e};}
@@ -47,12 +49,14 @@ function fixture(fault:string){
  return {home,root,io,calls,files,route,op,get sends(){return sends}};
 }
 describe('original normal plugin adapter with fake CLI only',()=>{
- it.each(['ok','chrome','own-source','renamed-own-source','missing-author-uid','route-switch-after-draft','nonzero-comments','wrong-owner','verification','collection-busy','uncertain'])('uses original source/owner/coverage/normal CLI sequence (%s)',async fault=>{
+ it.each(['ok','chrome','own-source','renamed-own-source','missing-author-uid','route-switch-after-draft','nonzero-comments','wrong-owner','verification','collection-busy','uncertain','first-ineligible','first-network','all-ineligible'])('uses original source/owner/coverage/normal CLI sequence (%s)',async fault=>{
   const f=fixture(fault), account=fault==='chrome'?chrome:edge,at=fault==='chrome'?Date.parse('2026-12-29T05:30:00Z'):time;
   // Fixture time is used for original evidence and current account observations.
   const a=createNormalPluginAdapter({home:f.home,root:f.root,policy,io:f.io,now});
   let c:any[]=[];try{c=await a.prepare({kind:'comments',slot:'2026-12-29-am',account,reserved:[],reservedIds:[],legacy:ledger()});}catch{}
-  if(!['ok','chrome','uncertain','route-switch-after-draft'].includes(fault)){expect(c).toHaveLength(0);expect(f.sends).toBe(0);await a.close();return;}
+  if(['first-network','all-ineligible'].includes(fault))expect(f.calls.filter(a=>a[0]==='collect')).toHaveLength(1);
+  if(fault==='first-ineligible')expect(f.calls.filter(a=>a[0]==='collect')).toHaveLength(2);
+  if(!['ok','chrome','uncertain','route-switch-after-draft','first-ineligible'].includes(fault)){expect(c).toHaveLength(0);expect(f.sends).toBe(0);await a.close();return;}
   expect(c).toHaveLength(1);expect(c[0].context.commentsComplete).toBe(true);
   const draft={title,body:'旧请求取消后也要检查请求版本，防止晚到的数据覆盖新商圈。',anchor};
   const attempt={id:'a'.repeat(64),kind:'comments',account,draft,draftSha256:hashText(JSON.stringify(draft)),workflowMode:'future_normal',publicationKey:'normal-fixture-key'};

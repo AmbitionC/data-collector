@@ -68,23 +68,34 @@ export function createNormalPluginAdapter({home,root,policy,io,queuedArticles=as
   await idle();await limits('comments');if(!roleEq(await json(routePath),ROUTES.edge))fail('default route not verified');
   const search=await io.run(['nowcoder','ops','search','--query','Agent 面经','--limit','5']);
   if(!Array.isArray(search.candidates)||search.candidates.length>5)fail('invalid source search');
-  const x=search.candidates.find(c=>urlOk(c.url)&&c.sourceId===sourceId(c.url)&&safeText(c.title)&&!/内推|招聘/u.test(c.title)&&Number.isFinite(Date.parse(c.publishedAt))&&now()-Date.parse(c.publishedAt)>=0&&now()-Date.parse(c.publishedAt)<=7*86400000&&!reserved({sourceUrl:c.url},r));if(!x)return [];
+  const choices=search.candidates.filter(c=>urlOk(c.url)&&c.sourceId===sourceId(c.url)&&safeText(c.title)&&!/内推|招聘/u.test(c.title)&&Number.isFinite(Date.parse(c.publishedAt))&&now()-Date.parse(c.publishedAt)>=0&&now()-Date.parse(c.publishedAt)<=7*86400000&&!reserved({sourceUrl:c.url},r));
+  const seen=new Set(),rejected={source:0,own:0,used:0,context:0};
+  for(const x of choices){
+  if(seen.has(x.sourceId))continue;
+  if(seen.size){await idle();await limits('comments');}
+  seen.add(x.sourceId);
   const index=(await io.run(['collect',x.url,'--wait','60000'],{raw:true})).trim();
-  if(!beneath(library,index)||!index.endsWith('/index.md')||!dirname(index).split('/').at(-1).startsWith(x.sourceId+'-'))return [];
+  if(!beneath(library,index)||!index.endsWith('/index.md')||!dirname(index).split('/').at(-1).startsWith(x.sourceId+'-'))fail('original collection path mismatch');
   const sourcePath=join(dirname(index),'source.json'),raw=await io.read(sourcePath),d=parse(raw).document;
-  if(!d||d.source!=='nowcoder'||d.canonicalUrl!==x.url||!safeText(d.title)||!safeText(d.text)||!safeText(d.author)||/^(匿名|未知|不详|unknown|anonymous)(用户)?$/iu.test(norm(d.author))||!Array.isArray(d.images)||d.images.length||d.sourceMetadata?.authorUidEvidence!=='visible_main_post_profile_anchor'||!/^\d{1,20}$/u.test(String(d.sourceMetadata?.authorUid??'')))fail('原帖正文/稳定作者UID/配图当前不能完整核验');
-  const add=await io.run(['nowcoder','ops','add','--source',x.sourceId]);if(add.entry?.id!=='ops-'+x.sourceId||add.entry.status!=='queued'||add.entry.canonicalUrl!==x.url||add.entry.publicationAttempts?.length)return [];
+  if(!d||d.source!=='nowcoder'||d.canonicalUrl!==x.url)fail('original collected source identity mismatch');
+  if(!safeText(d.title)||!safeText(d.text)||!safeText(d.author)||/^(匿名|未知|不详|unknown|anonymous)(用户)?$/iu.test(norm(d.author))||!Array.isArray(d.images)||d.images.length||d.sourceMetadata?.authorUidEvidence!=='visible_main_post_profile_anchor'||!/^\d{1,20}$/u.test(String(d.sourceMetadata?.authorUid??''))){rejected.source++;continue;}
+  const add=await io.run(['nowcoder','ops','add','--source',x.sourceId]);if(add.entry?.id!=='ops-'+x.sourceId||add.entry.canonicalUrl!==x.url)fail('original operation identity mismatch');
+  if(add.entry.status!=='queued'||add.entry.publicationAttempts?.length){rejected.used++;continue;}
   // Real Edge probe while original default route is still held. Chrome's
   // account probe uses only its existing article socket, never Edge.
   const ed=await commentOwner(add.entry.id,ROUTES.edge),ch=await chrome();
-  if([ed,ch].some(p=>p.userId===String(d.sourceMetadata.authorUid)||norm(p.nickname)===norm(d.author)))fail('已知自有账号来源，不评论');
+  if([ed,ch].some(p=>p.userId===String(d.sourceMetadata.authorUid)||norm(p.nickname)===norm(d.author))){rejected.own++;continue;}
   await routeFor(r.account);await routeCheck(r.account);await commentOwner(add.entry.id,r.account);
   const context=await io.run(['nowcoder','ops','context','--id',add.entry.id,'--pages','1']),c=context.sourceUntrusted;
-  if(context.id!==add.entry.id||!sha(context.contextHash)||!sha(context.conversationHash)||!coverage(c)||c.sourceUrl!==x.url||norm(c.post.title)!==norm(d.title)||compact(c.post.body)!==compact(d.text)||now()-Date.parse(c.readAt)<0||now()-Date.parse(c.readAt)>1800000)fail('当前只支持完整零评论/零图语境，非零或未知须保留后续真实核验，不能据此评质量');
+  if(context.id!==add.entry.id||!sha(context.contextHash)||!sha(context.conversationHash)||c.sourceUrl!==x.url||!c.post||norm(c.post.title)!==norm(d.title)||compact(c.post.body)!==compact(d.text)||now()-Date.parse(c.readAt)<0||now()-Date.parse(c.readAt)>1800000)fail('original context identity/coverage snapshot drift');
+  if(!coverage(c)){rejected.context++;await close();continue;}
   const opPath=join(config,'nowcoder-operations',context.id+'.json'),op=await json(opPath);
-  if(op.id!==context.id||op.sourceId!==x.sourceId||op.status!=='queued'||op.revision!==context.revision||op.contextHash!==context.contextHash||op.conversation?.hash!==context.conversationHash||op.publicationAttempts?.length)return [];
+  if(op.id!==context.id||op.sourceId!==x.sourceId||op.status!=='queued'||op.revision!==context.revision||op.contextHash!==context.contextHash||op.conversation?.hash!==context.conversationHash||op.publicationAttempts?.length)fail('original stored context drift');
   const material=c.post.body, candidate={schemaVersion:1,kind:'reply',sourceUrl:x.url,aliases:[],material,materialSha256:hash(material),sourceReceiptSha256:'',approvedForModel:true,sourceReview:'verified_public',scope:'non_promotional',title:c.post.title,context:{titleState:'present',commentsComplete:true,hasImages:false,noOwnReply:true,noOwnSource:true,observedAt:c.readAt,contextSha256:context.conversationHash}};
   return [await save(candidate,{schemaVersion:1,kind:'normal_plugin_public_source',basis:'original_plugin_observed_source_not_human_receipt',sourceUrl:x.url,sourceId:x.sourceId,sourcePath,sourceSha256:hash(raw),opPath,operationId:context.id,revision:context.revision,contextHash:context.contextHash,conversationHash:context.conversationHash,observedAt:c.readAt,authorStableUidVerified:true,authorUidSha256:hash(String(d.sourceMetadata.authorUid)),authorDisplayNameDifferent:true,priorOwnSourceExcluded:true,zeroComments:true,materialSha256:candidate.materialSha256})];
+  }
+  if(seen.size)fail('已查'+seen.size+'条，原文/作者UID/图片不合格'+rejected.source+'，本人来源'+rejected.own+'，既有机会/发送'+rejected.used+'，语境不足'+rejected.context+'；无合格候选，未发送');
+  return [];
  }
  async function article(r){
   await idle();await limits('articles');await chrome();
