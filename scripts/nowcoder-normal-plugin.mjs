@@ -29,7 +29,13 @@ export function normalPluginIO({home}){
 }
 const sourceId=u=>hash(u).slice(0,12);
 const reserved=(x,r)=>[x.sourceUrl,...(x.aliases??[])].some(u=>r.reserved.includes(u)||r.reservedIds.includes(sourceId(u))||r.reservedIds.includes(sourceId(u.replace('://www.nowcoder.com/','://nowcoder.com/'))));
-function coverage(c){return urlOk(c?.sourceUrl)&&safeText(c?.post?.title)&&safeText(c.post.body)&&Array.isArray(c.post.images)&&!c.post.images.length&&Array.isArray(c.comments)&&!c.comments.length&&c.coverage?.complete===true&&c.coverage.hasMore===false&&c.coverage.total===0&&c.coverage.observed===0&&Array.isArray(c.coverage.limitations)&&!c.coverage.limitations.length}
+function coverage(c){return urlOk(c?.sourceUrl)&&safeText(c?.post?.title)&&safeText(c.post.body)&&Array.isArray(c.post.images)&&!c.post.images.length&&Array.isArray(c.comments)&&c.coverage?.complete===true&&c.coverage.hasMore===false&&c.coverage.total===c.comments.length&&c.coverage.observed===c.comments.length&&Array.isArray(c.coverage.limitations)&&!c.coverage.limitations.length
+ &&c.comments.every(x=>/^https:\/\/www\.nowcoder\.com\/discuss\/comment\/\d+$/u.test(x?.url)&&safeText(x.text)&&Array.isArray(x.images)&&!x.images.length&&typeof x.isAuthor==='boolean');}
+function managedReplyClear(c,legacy,names){
+ if(!c.comments.length)return true;
+ if(!Array.isArray(legacy?.replyUrls)||!Array.isArray(legacy?.replyTexts))return false;
+ return c.comments.every(x=>!legacy.replyUrls.includes(x.url)&&!legacy.replyTexts.some(t=>compact(t)===compact(x.text))&&!names.some(n=>n&&norm(x.text).includes(norm(n))));
+}
 function normalizedQuestion(q){return q.replace(/^\s*(?:[（(]\s*\d+\s*[)）]|\d+\s*[、.．)])\s*/u,'').replace(/&amp;/g,'&').replace(/&lt;/g,'<').replace(/&gt;/g,'>').trim()}
 export function exactSingleRoundGroups(body){const raw=[...body.matchAll(/<summary>([\s\S]*?)<\/summary>/gu)].map(m=>m[1].trim());if(!raw.length||raw.length>80||raw.some((s,i)=>{const n=s.match(/^\s*(?:[（(]\s*(\d+)\s*[)）]|(\d+)\s*[、.．)])/u);return !n||Number(n[1]??n[2])!==i+1||/<[^>]+>/u.test(s)}))return [];const groups=raw.map(normalizedQuestion);return groups.every(s=>safeText(s)&&s.length<=1000)?groups:[]}
 // A published heading is not a raw question group. This intentionally
@@ -66,9 +72,9 @@ export function createNormalPluginAdapter({home,root,policy,hotEvidenceSha256,io
  async function save(c,e){const raw=Buffer.from(JSON.stringify(e)),digest=hash(raw);await io.mkdir(join(root,'evidence'));const p=join(root,'evidence','normal-'+digest+'.json');if(await io.missing(p))await io.atomic(p,raw);if(hash(await io.read(p))!==digest)fail('normal evidence drift');c.sourceReceiptSha256=digest;receipts.set(digest,{path:p,e});return c}
  async function comment(r){
   await idle();await limits('comments');if(!roleEq(await json(routePath),ROUTES.edge))fail('default route not verified');
-  const search=await io.run(['nowcoder','ops','search','--query','Agent 面经','--limit','5']);
-  if(!Array.isArray(search.candidates)||search.candidates.length>5)fail('invalid source search');
-  const choices=search.candidates.filter(c=>urlOk(c.url)&&c.sourceId===sourceId(c.url)&&safeText(c.title)&&!/内推|招聘/u.test(c.title)&&Number.isFinite(Date.parse(c.publishedAt))&&now()-Date.parse(c.publishedAt)>=0&&now()-Date.parse(c.publishedAt)<=7*86400000&&!reserved({sourceUrl:c.url},r));
+  const search=await io.run(['nowcoder','ops','search','--query','Agent 面经','--limit','10']);
+  if(!Array.isArray(search.candidates)||search.candidates.length>10)fail('invalid source search');
+  const choices=search.candidates.filter(c=>urlOk(c.url)&&c.sourceId===sourceId(c.url)&&safeText(c.title)&&!/内推|招聘/u.test(c.title)&&Number.isFinite(Date.parse(c.publishedAt))&&now()-Date.parse(c.publishedAt)>=0&&!reserved({sourceUrl:c.url},r));
   const seen=new Set(),rejected={source:0,own:0,used:0,context:0};
   for(const x of choices){
   if(seen.has(x.sourceId))continue;
@@ -88,11 +94,13 @@ export function createNormalPluginAdapter({home,root,policy,hotEvidenceSha256,io
   await routeFor(r.account);await routeCheck(r.account);await commentOwner(add.entry.id,r.account);
   const context=await io.run(['nowcoder','ops','context','--id',add.entry.id,'--pages','1']),c=context.sourceUntrusted;
   if(context.id!==add.entry.id||!sha(context.contextHash)||!sha(context.conversationHash)||c.sourceUrl!==x.url||!c.post||norm(c.post.title)!==norm(d.title)||compact(c.post.body)!==compact(d.text)||now()-Date.parse(c.readAt)<0||now()-Date.parse(c.readAt)>1800000)fail('original context identity/coverage snapshot drift');
-  if(!coverage(c)){rejected.context++;await close();continue;}
+  if(!coverage(c)||!managedReplyClear(c,r.legacy,[ed.nickname,ch.nickname])){rejected.context++;await close();continue;}
   const opPath=join(config,'nowcoder-operations',context.id+'.json'),op=await json(opPath);
   if(op.id!==context.id||op.sourceId!==x.sourceId||op.status!=='queued'||op.revision!==context.revision||op.contextHash!==context.contextHash||op.conversation?.hash!==context.conversationHash||op.publicationAttempts?.length)fail('original stored context drift');
-  const material=c.post.body, candidate={schemaVersion:1,kind:'reply',sourceUrl:x.url,aliases:[],material,materialSha256:hash(material),sourceReceiptSha256:'',approvedForModel:true,sourceReview:'verified_public',scope:'non_promotional',title:c.post.title,context:{titleState:'present',commentsComplete:true,hasImages:false,noOwnReply:true,noOwnSource:true,observedAt:c.readAt,contextSha256:context.conversationHash}};
-  return [await save(candidate,{schemaVersion:1,kind:'normal_plugin_public_source',basis:'original_plugin_observed_source_not_human_receipt',sourceUrl:x.url,sourceId:x.sourceId,sourcePath,sourceSha256:hash(raw),opPath,operationId:context.id,revision:context.revision,contextHash:context.contextHash,conversationHash:context.conversationHash,observedAt:c.readAt,authorStableUidVerified:true,authorUidSha256:hash(String(d.sourceMetadata.authorUid)),authorDisplayNameDifferent:true,priorOwnSourceExcluded:true,zeroComments:true,materialSha256:candidate.materialSha256})];
+  const material=c.comments.length?[c.post.body,'已完整观察的匿名评论（只作语境，不冒充作者；anchor仍取原帖正文）：',...c.comments.map(x=>(x.isAuthor?'楼主：':'其他评论：')+x.text)].join('\n'):c.post.body;
+  if(!safeText(material)){rejected.context++;await close();continue;}
+  const candidate={schemaVersion:1,kind:'reply',sourceUrl:x.url,aliases:[],material,materialSha256:hash(material),sourceReceiptSha256:'',approvedForModel:true,sourceReview:'verified_public',scope:'non_promotional',title:c.post.title,context:{titleState:'present',commentsComplete:true,hasImages:false,...(c.comments.length?{managedReplyClear:true,visibleCommentAuthorIdentity:'unknown'}:{noOwnReply:true}),noOwnSource:true,observedAt:c.readAt,contextSha256:context.conversationHash}};
+  return [await save(candidate,{schemaVersion:1,kind:'normal_plugin_public_source',basis:'original_plugin_observed_source_not_human_receipt',sourceUrl:x.url,sourceId:x.sourceId,sourcePath,sourceSha256:hash(raw),opPath,operationId:context.id,revision:context.revision,contextHash:context.contextHash,conversationHash:context.conversationHash,observedAt:c.readAt,authorStableUidVerified:true,authorUidSha256:hash(String(d.sourceMetadata.authorUid)),authorDisplayNameDifferent:true,priorOwnSourceExcluded:true,observedComments:c.comments.length,managedReplyClear:true,visibleCommentAuthorIdentity:c.comments.length?'unknown':'no_comments',materialSha256:candidate.materialSha256})];
   }
   if(seen.size)fail('已查'+seen.size+'条，原文/作者UID/图片不合格'+rejected.source+'，本人来源'+rejected.own+'，既有机会/发送'+rejected.used+'，语境不足'+rejected.context+'；无合格候选，未发送');
   return [];
@@ -184,7 +192,7 @@ export function createNormalPluginAdapter({home,root,policy,hotEvidenceSha256,io
   const e=prepared.e,p=join(root,'evidence','normal-draft-'+a.id+'.json');await idle();await limits(a.kind);
   if(a.kind==='comments'){
    await routeCheck(a.account);await commentOwner(e.operationId,a.account);
-   await io.atomic(p,Buffer.from(JSON.stringify({schemaVersion:1,opportunityId:e.operationId,revision:e.revision,contextHash:e.contextHash,conversationHash:e.conversationHash,drafts:{primary:a.draft.body,alternative:a.draft.body,tone:'contextual',anchor:a.draft.anchor,notes:'未来正常槽：原插件零评论完整语境；独立双审；非推广。'}})));
+   await io.atomic(p,Buffer.from(JSON.stringify({schemaVersion:1,opportunityId:e.operationId,revision:e.revision,contextHash:e.contextHash,conversationHash:e.conversationHash,drafts:{primary:a.draft.body,alternative:a.draft.body,tone:'contextual',anchor:a.draft.anchor,notes:'未来正常槽：原插件完整语境，原管理台账未见本人回复；独立双审；非推广。'}})));
    const saved=await io.run(['nowcoder','ops','draft','--file',p]),v=saved.entry;
    if(v?.id!==e.operationId||v.status!=='drafted'||v.contextHash!==e.contextHash||v.revision!==e.revision+1||v.publicationAttempts?.length)fail('original comment draft changed');
    const stored=await json(e.opPath);if(stored.drafts?.primary!==a.draft.body||stored.drafts.anchor!==a.draft.anchor||stored.draftConversationHash!==e.conversationHash)fail('stored comment draft drift');

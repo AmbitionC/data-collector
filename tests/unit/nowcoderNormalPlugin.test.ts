@@ -5,7 +5,7 @@ import {join} from 'node:path';
 // @ts-expect-error isolated ESM CLI
 import {createNormalPluginAdapter,exactSingleRoundGroups,exactLedgerGroups} from '../../scripts/nowcoder-normal-plugin.mjs';
 // @ts-expect-error isolated ESM CLI
-import {runReviewTick,hashText} from '../../scripts/nowcoder-review-queue.mjs';
+import {runReviewTick,hashText,validateCandidate,legacyReservations} from '../../scripts/nowcoder-review-queue.mjs';
 const time=Date.parse('2026-12-29T03:15:00Z'), now=()=>time;
 const edge={browser:'edge',accountId:'154061340',since:'2026-12-26T07:42:10.359Z'};
 const chrome={browser:'chrome',accountId:'544222414',since:'2026-11-25T15:01:47.000Z'};
@@ -22,7 +22,9 @@ function fixture(fault:string){
  const set=(p:string,x:any)=>files.set(p,Buffer.from(JSON.stringify(x)));
  set(route,edge);
  set(source,{document:{source:'nowcoder',canonicalUrl:url,title,text:body,author:fault==='own-source'?'edge fixture':'external fixture',images:[],sourceMetadata:fault==='missing-author-uid'?{}:{authorUid:['own-source','renamed-own-source'].includes(fault)?edge.accountId:'777777',authorUidEvidence:'visible_main_post_profile_anchor'}}});
- const context={sourceUrl:url,readAt:new Date(time).toISOString(),post:{title,body,images:[]},comments:fault==='nonzero-comments'?[{text:'已有评论'}]:[],coverage:{complete:true,hasMore:false,total:fault==='nonzero-comments'?1:0,observed:fault==='nonzero-comments'?1:0,limitations:[]}};
+ const hasComments=['nonzero-comments','known-own-reply','known-own-text','own-name-visible','incomplete-comments','comment-images','missing-ledger'].includes(fault);
+ const replyUrl='https://www.nowcoder.com/discuss/comment/123';
+ const context={sourceUrl:url,readAt:new Date(time).toISOString(),post:{title,body,images:[]},comments:hasComments?[{url:replyUrl,parentUrl:null,text:fault==='own-name-visible'?'edge fixture 也回复过了':'已有评论讨论缓存',images:fault==='comment-images'?['https://example.com/image.png']:[],isAuthor:false,likes:null}]:[],coverage:{complete:fault!=='incomplete-comments',hasMore:fault==='incomplete-comments',total:hasComments?1:0,observed:hasComments?1:0,limitations:[]}};
  const opEntry={id,sourceId:sid,status:'queued',revision:2,canonicalUrl:url,contextHash:'c'.repeat(64),conversation:{hash:'d'.repeat(64),snapshot:context},publicationAttempts:[]};
  const badUrl='https://www.nowcoder.com/discuss/123457',badId=hashText(badUrl).slice(0,12),badPath=home+'/Documents/data-collector/牛客网/'+badId+'-fixture/source.json';
  if(['first-ineligible','first-network','all-ineligible'].includes(fault))set(badPath,{document:{source:'nowcoder',canonicalUrl:badUrl,title,text:body,author:'external',images:[{}],sourceMetadata:{}}});
@@ -36,7 +38,7 @@ function fixture(fault:string){
    if(a==='recovery')return {status:'ready',requiresUser:fault==='verification',canPrepareNewWork:true};
    if(a==='limits')return {verification:null,policy:{minIntervalMs:120000,maxPerHour:2,maxPer24Hours:15},usage:{lastHour:0,last24Hours:1}};
    if(a==='account'){const wanted=args[1]==='articles'?chrome:JSON.parse(files.get(route)!.toString());return {kind:'account',identity:who(fault==='wrong-owner'?{...wanted,accountId:'999'}:wanted),commentAccount:wanted};}
-   if(a==='search')return {candidates:[...(['first-ineligible','first-network','all-ineligible'].includes(fault)?[{sourceId:badId,url:badUrl,title,publishedAt:new Date(time-1000).toISOString()}]:[]),...(fault==='all-ineligible'?[]:[{sourceId:sid,url,title,publishedAt:new Date(time-1000).toISOString()}])]};
+   if(a==='search')return {candidates:[...(['first-ineligible','first-network','all-ineligible'].includes(fault)?[{sourceId:badId,url:badUrl,title,publishedAt:new Date(time-1000).toISOString()}]:[]),...(fault==='all-ineligible'?[]:[{sourceId:sid,url,title,publishedAt:new Date(time-(fault==='older-valid'?8*86400000:1000)).toISOString()}])]};
    if(args[0]==='collect'){if(args[1]===badUrl&&fault==='first-network')throw Error('network failed');return (args[1]===badUrl?badPath:source).replace('source.json','index.md')+'\n';}
    if(a==='add'){set(op,{...opEntry,revision:1});return {entry:{...opEntry,revision:1}}}
    if(a==='context'){set(op,opEntry);return {id,revision:2,contextHash:opEntry.contextHash,conversationHash:opEntry.conversation.hash,sourceUntrusted:context};}
@@ -49,15 +51,17 @@ function fixture(fault:string){
  return {home,root,io,calls,files,route,op,get sends(){return sends}};
 }
 describe('original normal plugin adapter with fake CLI only',()=>{
- it.each(['ok','chrome','own-source','renamed-own-source','missing-author-uid','route-switch-after-draft','nonzero-comments','wrong-owner','verification','collection-busy','uncertain','first-ineligible','first-network','all-ineligible'])('uses original source/owner/coverage/normal CLI sequence (%s)',async fault=>{
+ it.each(['ok','chrome','own-source','renamed-own-source','missing-author-uid','route-switch-after-draft','nonzero-comments','older-valid','known-own-reply','known-own-text','own-name-visible','incomplete-comments','comment-images','missing-ledger','wrong-owner','verification','collection-busy','uncertain','first-ineligible','first-network','all-ineligible'])('uses original source/owner/coverage/normal CLI sequence (%s)',async fault=>{
   const f=fixture(fault), account=fault==='chrome'?chrome:edge,at=fault==='chrome'?Date.parse('2026-12-29T05:30:00Z'):time;
   // Fixture time is used for original evidence and current account observations.
   const a=createNormalPluginAdapter({home:f.home,root:f.root,policy,io:f.io,now});
-  let c:any[]=[];try{c=await a.prepare({kind:'comments',slot:'2026-12-29-am',account,reserved:[],reservedIds:[],legacy:ledger()});}catch{}
+  let c:any[]=[];try{c=await a.prepare({kind:'comments',slot:'2026-12-29-am',account,reserved:[],reservedIds:[],legacy:fault==='missing-ledger'?ledger():{...ledger(),replyUrls:fault==='known-own-reply'?['https://www.nowcoder.com/discuss/comment/123']:[],replyTexts:fault==='known-own-text'?['已有评论讨论缓存']:[]}});}catch{}
   if(['first-network','all-ineligible'].includes(fault))expect(f.calls.filter(a=>a[0]==='collect')).toHaveLength(1);
   if(fault==='first-ineligible')expect(f.calls.filter(a=>a[0]==='collect')).toHaveLength(2);
-  if(!['ok','chrome','uncertain','route-switch-after-draft','first-ineligible'].includes(fault)){expect(c).toHaveLength(0);expect(f.sends).toBe(0);await a.close();return;}
+  if(!['ok','chrome','uncertain','route-switch-after-draft','first-ineligible','nonzero-comments','older-valid'].includes(fault)){expect(c).toHaveLength(0);expect(f.sends).toBe(0);await a.close();return;}
   expect(c).toHaveLength(1);expect(c[0].context.commentsComplete).toBe(true);
+  expect(f.calls.find(a=>a[2]==='search')?.at(-1)).toBe('10');
+  if(fault==='nonzero-comments'){expect(c[0].material).toContain('已有评论讨论缓存');expect(c[0].context.noOwnReply).toBeUndefined();expect(c[0].context.managedReplyClear).toBe(true);expect(c[0].context.visibleCommentAuthorIdentity).toBe('unknown'); expect(validateCandidate(c[0],true)).toEqual(c[0]);expect(()=>validateCandidate(c[0],false)).toThrow();}
   const draft={title,body:'旧请求取消后也要检查请求版本，防止晚到的数据覆盖新商圈。',anchor};
   const attempt={id:'a'.repeat(64),kind:'comments',account,draft,draftSha256:hashText(JSON.stringify(draft)),workflowMode:'future_normal',publicationKey:'normal-fixture-key'};
   const pre=await a.preflight(attempt,c[0]);expect(pre?.ok).toBe(true);
@@ -65,6 +69,10 @@ describe('original normal plugin adapter with fake CLI only',()=>{
   if(fault==='uncertain')await expect(a.send({attempt,candidate:c[0],key:attempt.publicationKey})).rejects.toThrow('ACK lost');
   else {const out=await a.send({attempt,candidate:c[0],key:attempt.publicationKey});expect(out?.publication?.state).toBe('published');expect(out?.verification?.evidence).toBe('observed');expect(out?.publication?.account?.accountId).toBe(account.accountId);}
   expect(f.sends).toBe(1);await a.close();expect(JSON.parse(f.files.get(f.route)!.toString())).toEqual(edge);
+ });
+ it('keeps managed reply URLs and exact sent text across original accounts without claiming comment authors',()=>{
+   const x=legacyReservations({...ledger(),operations:[{canonicalUrl:url,sourceId:sid,status:'replied',drafts:{primary:'真实已有回复'},replyUrl:'https://www.nowcoder.com/discuss/comment/11',publicationAttempts:[{state:'published',replyUrl:'https://www.nowcoder.com/discuss/comment/12'}]}]});
+   expect(x.urls).toContain(url);expect(x.replyUrls.sort()).toEqual(['https://www.nowcoder.com/discuss/comment/11','https://www.nowcoder.com/discuss/comment/12']);expect(x.replyTexts).toEqual(['真实已有回复']);
  });
  it('preserves only exact contiguous published question groups',()=>{
    expect(exactSingleRoundGroups('<summary>（1）问题一？</summary><summary>（2）问题二？</summary>')).toEqual(['问题一？','问题二？']);

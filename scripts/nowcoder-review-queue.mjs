@@ -28,7 +28,7 @@ export function validateCandidate(x,normal=false){
     ||!sha(x.sourceReceiptSha256)||x.approvedForModel!==true||x.sourceReview!=='verified_public'||x.scope!=='non_promotional'||own(x,'accountId')||own(x,'browser')
     ||!text(x.title,120))reject();
   if(normal&&x.kind==='discussion'&&own(x,'writerBrief')&&(!text(x.writerBrief,2000)||/(?:https?:\/\/|[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|(?<!\d)1[3-9]\d{9}(?!\d)|\/Users\/|身份证号|微信号)/iu.test(x.writerBrief)))reject('invalid discussion brief');
-  if(x.kind==='reply'&&(!object(x.context)||x.context.titleState!=='present'||x.context.commentsComplete!==true||x.context.hasImages!==false||x.context.noOwnReply!==true||x.context.noOwnSource!==true||!Number.isFinite(Date.parse(x.context.observedAt))||!sha(x.context.contextSha256)))reject('reply context is not complete/titled/text-only');
+  if(x.kind==='reply'&&(!object(x.context)||x.context.titleState!=='present'||x.context.commentsComplete!==true||x.context.hasImages!==false||!(x.context.noOwnReply===true||(normal&&x.context.managedReplyClear===true&&x.context.visibleCommentAuthorIdentity==='unknown'&&!own(x.context,'noOwnReply')))||x.context.noOwnSource!==true||!Number.isFinite(Date.parse(x.context.observedAt))||!sha(x.context.contextSha256)))reject('reply context is not complete/titled/text-only');
   if(['interview','question-set'].includes(x.kind)&&(typeof x.sourceNote!=='string'||x.sourceNote.length>280||(x.kind==='question-set'&&!x.sourceNote.trim())||!Array.isArray(x.questionGroups)||!x.questionGroups.length||x.questionGroups.length>80||x.questionGroups.some(q=>!text(q,1000))))reject('missing original question groups or source note');
   if(x.kind==='question-set'&&x.questionGroups.some(q=>!/^原第[1-9]\d*组[：:]/u.test(q)))reject('selected questions must retain original group ordinals');
   // Model-facing material must have undergone a human source/privacy check. Catch obvious leaks too.
@@ -54,13 +54,18 @@ function recordedOriginal(a){
 export function legacyReservations(l){
   if(!object(l)||l.commentsState?.schemaVersion!==1||l.articlesState?.schemaVersion!==1||l.commentsState.inflight!==null||l.articlesState.inflight!==null
     ||!object(l.commentsState.excluded)||!Array.isArray(l.articlesState.used)||!Array.isArray(l.operations)||!Array.isArray(l.articles))reject('legacy reservation history unavailable or inflight');
-  const urls=new Set(),ids=new Set(),publishedTexts=[];const add=u=>urls.add(canonical(u));
+  const urls=new Set(),ids=new Set(),publishedTexts=[],replyUrls=new Set(),replyTexts=new Set();const add=u=>urls.add(canonical(u));
   for(const u of l.articlesState.used)add(u);
   for(const [id,reason] of Object.entries(l.commentsState.excluded)){if(!text(reason,500))reject('invalid exclusion ledger');ids.add(id);}
   for(const e of l.operations){
     if(!object(e)||!text(e.canonicalUrl,2000)||!text(e.sourceId,100)||!['queued','drafted','replied','skipped'].includes(e.status)||!Array.isArray(e.publicationAttempts??[]))reject('invalid operations ledger');
     if((e.publicationAttempts??[]).some(a=>!['published','dispatching','uncertain','rejected'].includes(a.state)))reject('unknown prior publication state');
     if(e.status!=='queued'||(e.publicationAttempts??[]).some(a=>['published','dispatching','uncertain'].includes(a.state))){add(e.canonicalUrl);ids.add(e.sourceId);}
+    // Managed replies are reserved by source across both accounts; visible
+    // conversation links are also checked, without claiming unseen author UIDs.
+    for(const url of [e.replyUrl,...(e.publicationAttempts??[]).filter(a=>a.state==='published').map(a=>a.replyUrl)])if(typeof url==='string'&&/^https:\/\/www\.nowcoder\.com\/discuss\/comment\/\d+$/u.test(url))replyUrls.add(url);
+    if(e.status==='replied'&&typeof e.drafts?.primary==='string'&&e.drafts.primary.trim())replyTexts.add(e.drafts.primary);
+
   }
   for(const a of l.articles){
     if(!object(a)||!Array.isArray(a.sourceUrls)||!Array.isArray(a.publicationAttempts??[])||!['draft','published'].includes(a.status)
@@ -69,7 +74,7 @@ export function legacyReservations(l){
     if(typeof a.title==='string'&&typeof a.body==='string')publishedTexts.push({title:a.title,body:a.body});
     for(const p of a.publicationAttempts??[])if(p.postUrl)add(p.postUrl);
   }
-  return {urls:[...urls],ids:[...ids],publishedTexts};
+  return {urls:[...urls],ids:[...ids],publishedTexts,replyUrls:[...replyUrls],replyTexts:[...replyTexts]};
 }
 const plain=t=>t.normalize('NFKC').replace(/[\s\p{P}\p{S}]/gu,'').toLowerCase();
 function reservedByLegacy(x,r){
