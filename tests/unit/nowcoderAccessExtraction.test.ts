@@ -85,3 +85,14 @@ it.each(['stable','ambiguous','hidden','other-main','comment-only','js-comment-o
  const d=extractNowcoder(new JSDOM(source).window.document,URL_VALUE,NOW);
  expect(d.sourceMetadata?.authorUid).toBe(['stable','other-main'].includes(mode)?'12345':undefined);
 });
+
+it.each(['stable','duplicate-nickname-same-id','ambiguous','hidden','other-main','comment-only','recommend-only','two-headers','two-bodies','wrong-host','name-mismatch','matching-avatar','conflicting-avatar'])('extracts only the real feed main-header identity (%s)',mode=>{
+ const link='<a href="/users/12345">外部作者</a>',other='<a href="/users/98765">外部作者</a>';
+ const avatar=mode==='matching-avatar'?'<a class="user-header-container" href="/users/12345"></a>':mode==='conflicting-avatar'?'<a class="user-header-container" href="/users/54321"></a>':'';
+ const header=(links:string)=>'<section class="main-user-top"><header class="content-user-info">'+avatar+'<div class="user-info-container"><div class="user-nickname">'+links+'</div></div></header></section>';
+ const actual=mode==='hidden'?'<div hidden>'+link+'</div>':mode==='wrong-host'?'<a href="https://example.org/users/12345">外部作者</a>':mode==='name-mismatch'?'<a href="/users/12345">另一个作者</a>':link+(mode==='ambiguous'?other:mode==='duplicate-nickname-same-id'?'<a href="/users/12345"></a>':'');
+ const body='<section><div class="feed-content-text">面试中提到如何判断系统性能瓶颈，随后讨论数据库与缓存并发问题，如何处理比较好？</div></section>';
+ const source='<section class="main-content-container"><div>'+(['comment-only','recommend-only'].includes(mode)?'':header(actual))+(mode==='two-headers'?header(other):'')+'</div><div><h1>真实面试问题</h1>'+body+(mode==='two-bodies'?body:'')+'</div><div class="'+(mode==='recommend-only'?'recommend-list':'comment-list')+'">'+header(other)+'</div></section>'+(mode==='other-main'?'<section class="main-content-container">'+header(other)+'</section>':'')+(mode==='name-mismatch'?'<div class="name-text">外部作者</div>':'');
+ const d=extractNowcoder(new JSDOM(source).window.document,new URL('https://www.nowcoder.com/feed/main/detail/abc123'),NOW);
+ expect(d.sourceMetadata?.authorUid).toBe(['stable','duplicate-nickname-same-id','other-main','matching-avatar'].includes(mode)?'12345':undefined);
+});

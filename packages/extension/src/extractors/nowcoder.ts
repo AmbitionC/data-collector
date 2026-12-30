@@ -358,16 +358,22 @@ function mainPostAuthorUid(primary: Element|null, author: string, url: URL): str
   // Current discuss details have a main author header alongside the post
   // content, not inside it. The visible nickname anchor is a child of the
   // nickname container. Restrict this to the single real main post/header.
-  const postBox=primary.closest('section.post-content-box');
+  const isFeed=/^\/feed\/main\/detail\/[a-f0-9]+\/?$/u.test(url.pathname);
+  // The live feed detail uses a single .feed-content-text in the same main
+  // section as the adjacent author header; unlike discuss it has no post box.
+  const postBox=isFeed&&primary.matches('.feed-content-text')?primary:primary.closest('section.post-content-box');
   const main=postBox?.closest('section.main-content-container');
-  if(main && /^\/discuss\/\d+\/?$/u.test(url.pathname)){
+  if(main && (isFeed||/^\/discuss\/\d+\/?$/u.test(url.pathname))){
     const unrelated='.js-comment-container,.comment-list,.comment-box,.subcomment-box,[class*="recommend"],[class*="sidebar"]';
-    const posts=[...main.querySelectorAll('section.post-content-box')].filter(e=>!isHidden(e)&&e.closest('section.main-content-container')===main);
+    const posts=[...main.querySelectorAll(isFeed?'.feed-content-text':'section.post-content-box')].filter(e=>!isHidden(e)&&e.closest('section.main-content-container')===main&&(isFeed?!e.closest(unrelated):true));
     const headers=[...main.querySelectorAll('section.main-user-top > header.content-user-info')].filter(e=>!isHidden(e)&&e.closest('section.main-content-container')===main&&!postBox?.contains(e)&&!e.closest(unrelated));
     if(posts.length!==1||posts[0]!==postBox||headers.length!==1)return undefined;
     const links=[...headers[0]!.querySelectorAll('.user-info-container .user-nickname a[href]')].filter(e=>!isHidden(e)&&!postBox?.contains(e)&&!e.closest(unrelated));
     const ids=new Set<string>();
-    for(const link of links){
+    // Feed avatar is corroborating evidence only; a contradictory visible
+    // author avatar must not be silently ignored. Nickname match is still required.
+    const avatarLinks=isFeed?[...headers[0]!.querySelectorAll('a.user-header-container[href]')].filter(e=>!isHidden(e)&&!e.closest(unrelated)):[];
+    for(const link of [...links,...avatarLinks]){
       try{
         const target=new URL(link.getAttribute('href')??'',url),match=target.pathname.match(/^\/users\/(\d{1,20})\/?$/u);
         if(target.protocol!=='https:'||target.hostname!=='www.nowcoder.com'||target.username||target.password||target.port||!match)return undefined;
