@@ -24,6 +24,7 @@ export function normalPluginIO({home}){
   const binary=join(home,'code/data-collector/packages/bridge/dist/cli.js');
   return {read:actualRead,missing:actualMissing,atomic,mkdir:async p=>{await mkdir(p,{recursive:true,mode:0o700});if(await realpath(p)!==p)fail('normal evidence directory redirected')},
     run:async(args,{raw=false}={})=>{const r=await call(process.execPath,[binary,...args],{timeout:120000,maxBuffer:2*1024*1024});return raw?r.stdout:JSON.parse(r.stdout)},
+    hotList:async()=>{const {fetchHotList}=await import(join(home,'code/data-collector/packages/bridge/dist/operations/hotList.js'));return await fetchHotList()},
     publicBody:async path=>{if(!/^interview\/[a-z0-9-]+\/[a-z0-9-]+\/[a-z0-9-]+\.md$/u.test(path))fail('unsafe public path');const r=await fetch('https://font-end-journey-resources.oss-cn-hangzhou.aliyuncs.com/'+path,{redirect:'error',signal:AbortSignal.timeout(15000)});if(!r.ok)fail('public body unavailable');const b=Buffer.from(await r.arrayBuffer());if(b.length>2*1024*1024)fail('public body too large');return b},
     health:async()=>{const r=await fetch('http://127.0.0.1:17321/health',{signal:AbortSignal.timeout(3000)});if(!r.ok)fail('Bridge unavailable');return await r.json()}};
 }
@@ -157,12 +158,23 @@ export function createNormalPluginAdapter({home,root,policy,hotEvidenceSha256,io
   if(!hotEvidenceSha256)return [];
   const skillPath=join(home,'.codex','skills','ops-writing-guardrails','references','hot-post-evidence.md'),skill=await io.read(skillPath);
   if(hash(skill)!==hotEvidenceSha256)fail('approved hot evidence changed');
+  const live=policy.scope==='hourly_non_promotional_operations';let candidates,poolPath,poolSha;
+  if(live){
+   // Reuse the original autopilot's public hot-list discovery. Every item
+   // must still pass the same canonical plugin detail-capture gates below.
+   const list=await io.hotList(),observedAt=new Date(now()).toISOString();
+   if(!Array.isArray(list)||list.length>20)fail('invalid original hot list');
+   const prior=new Set(r.priorCheckedSourceIds??[]);
+   candidates=list.map((x,i)=>({...x,rank:i+1,observedAt,heat:'当前公开热榜观察，第'+(i+1)+'项'+(Number.isFinite(x.hot)&&x.hot>1?'，平台热度'+x.hot:''),conflict:'围绕当前公开讨论的实际题名：'+x.title+'，只讨论一般条件或选择，不当作亲历'}))
+    .filter(x=>urlOk(x.url)&&x.sourceId===sourceId(x.url)&&safeText(x.title)&&x.title.length<=120&&!prior.has(x.sourceId)&&!reserved({sourceUrl:x.url},r));
+  }else{
   const pins=[...skill.toString().matchAll(/\[topic-import-final\.private\.json\]\(([^)]+)\)，SHA256 `([a-f0-9]{64})`/gu)];
   if(pins.length!==1||!beneath(join(home,'Documents','Codex'),pins[0][1]))return [];
-  const [,poolPath,poolSha]=pins[0],poolBytes=await io.read(poolPath);
+  ;[,poolPath,poolSha]=pins[0];const poolBytes=await io.read(poolPath);
   if(hash(poolBytes)!==poolSha)fail('approved hot pool changed');
   const pool=parse(poolBytes);if(!Array.isArray(pool)||pool.length>100)return [];
-  const candidates=pool.filter(x=>urlOk(x.url)&&/^https:\/\/www\.nowcoder\.com\/discuss\/\d+$/u.test(x.url)&&safeText(x.title)&&safeText(x.conflict)&&safeText(x.heat)&&Number.isFinite(Date.parse(x.observedAt))&&Date.parse(x.observedAt)<=now()&&!/本人既有|本账号旧帖/u.test(x.heat)&&!reserved({sourceUrl:x.url},r));
+  candidates=pool.filter(x=>urlOk(x.url)&&/^https:\/\/www\.nowcoder\.com\/discuss\/\d+$/u.test(x.url)&&safeText(x.title)&&safeText(x.conflict)&&safeText(x.heat)&&Number.isFinite(Date.parse(x.observedAt))&&Date.parse(x.observedAt)<=now()&&!/本人既有|本账号旧帖/u.test(x.heat)&&!reserved({sourceUrl:x.url},r));
+  }
   const seen=new Set();
   for(const x of candidates.slice(0,5)){
    if(seen.has(x.url))continue;seen.add(x.url);
@@ -172,13 +184,14 @@ export function createNormalPluginAdapter({home,root,policy,hotEvidenceSha256,io
    const sourcePath=join(dirname(index),'source.json'),raw=await io.read(sourcePath),d=parse(raw).document;
    if(!d||d.source!=='nowcoder'||d.canonicalUrl!==x.url)fail('original hot source identity mismatch');
    if(!safeText(d.title)||!safeText(d.text)||!safeText(d.author)||d.truncated||d.sourceMetadata?.contentAccess!=='full'||!Array.isArray(d.images)||d.images.length||d.sourceMetadata?.authorUidEvidence!=='visible_main_post_profile_anchor'||!/^\d{1,20}$/u.test(String(d.sourceMetadata?.authorUid??''))||Object.values(ROUTES).some(a=>a.accountId===String(d.sourceMetadata.authorUid)))continue;
-   const material=['已核真实公开讨论原文（不要冒充作者或复述私人身份）：',d.text,'历史观察：'+x.observedAt+'；'+x.heat,'独立观点方向（不是实际作者事实）：'+x.conflict].join('\n');
+   const material=['已核真实公开讨论原文（不要冒充作者或复述私人身份）：',d.text,(live?'当前榜单观察：':'历史观察：')+x.observedAt+'；'+x.heat,'独立观点方向（不是实际作者事实）：'+x.conflict].join('\n');
    if(!safeText(material))continue;
-   const writerBrief=['已核选题矛盾与事实边界：'+x.conflict,'观察时间：'+x.observedAt+'（仅历史观察，不声称今日热榜；原作者自述或一般建议不当独立事实）'].join('\n');
+   const writerBrief=['已核选题矛盾与事实边界：'+x.conflict,'观察时间：'+x.observedAt+(live?'（仅本次榜单观察，不声称原作者经历、招聘事实或具体结果）':'（仅历史观察，不声称今日热榜；原作者自述或一般建议不当独立事实）')].join('\n');
    if(!safeText(writerBrief))continue;
    const c={schemaVersion:1,kind:'discussion',sourceUrl:x.url,aliases:[],material,materialSha256:hash(material),writerBrief,sourceReceiptSha256:'',approvedForModel:true,sourceReview:'verified_public',scope:'non_promotional',title:x.title};
-   return [await save(c,{schemaVersion:1,kind:'normal_existing_hot_discussion',basis:'approved_shared_hot_pool_and_original_plugin_read',sourceUrl:x.url,sourceId:sid,sourcePath,sourceSha256:hash(raw),authorUidSha256:hash(String(d.sourceMetadata.authorUid)),skillPath,skillSha256:hotEvidenceSha256,poolPath,poolSha256:poolSha,observedAt:x.observedAt,writerBriefSha256:hash(writerBrief),materialSha256:c.materialSha256})];
+   return [await save(c,{schemaVersion:1,kind:live?'normal_live_hot_discussion':'normal_existing_hot_discussion',basis:live?'original_public_hot_list_and_plugin_read':'approved_shared_hot_pool_and_original_plugin_read',sourceUrl:x.url,sourceId:sid,sourcePath,sourceSha256:hash(raw),authorUidSha256:hash(String(d.sourceMetadata.authorUid)),skillPath,skillSha256:hotEvidenceSha256,...(live?{observation:{rank:x.rank,title:x.title,sourceUrl:x.url,sourceId:sid,observedAt:x.observedAt,...(Number.isFinite(x.hot)&&x.hot>1?{hot:x.hot}:{}),...(Number.isFinite(Date.parse(x.publishedAt))?{publishedAt:x.publishedAt}:{})}}:{poolPath,poolSha256:poolSha}),observedAt:x.observedAt,writerBriefSha256:hash(writerBrief),materialSha256:c.materialSha256})];
   }
+  if(live)throw Object.assign(Error('当前热榜发现'+candidates.length+'条，已核'+seen.size+'条，无合格新候选，未发送'),{code:'NORMAL_SOURCE_EMPTY',checkedSourceIds:[...seen].map(sourceId)});
   return [];
  }
  async function independentArticle(r){
@@ -254,6 +267,9 @@ export function createNormalPluginAdapter({home,root,policy,hotEvidenceSha256,io
   const e=item.e;await idle(a.kind);await limits(a.kind);
   if(e.kind==='normal_existing_public_source'){
    const found=(await queuedArticles()).find(x=>x.sourceReceiptSha256===c.sourceReceiptSha256);if(!found||JSON.stringify(found)!==JSON.stringify(c))return null;await chrome();
+  }else if(e.kind==='normal_live_hot_discussion'){
+   const raw=await io.read(e.sourcePath);if(hash(raw)!==e.sourceSha256)return null;const d=parse(raw).document;
+   if(hash(await io.read(e.skillPath))!==e.skillSha256||hash(String(c.writerBrief??''))!==e.writerBriefSha256||hash(c.material)!==e.materialSha256||d?.canonicalUrl!==c.sourceUrl||e.observation?.sourceUrl!==c.sourceUrl||e.observation?.sourceId!==sourceId(c.sourceUrl)||d.sourceMetadata?.authorUidEvidence!=='visible_main_post_profile_anchor'||hash(String(d.sourceMetadata?.authorUid))!==e.authorUidSha256)return null;await chrome();
   }else if(e.kind==='normal_existing_hot_discussion'){
    if(hash(await io.read(e.sourcePath))!==e.sourceSha256||hash(await io.read(e.skillPath))!==e.skillSha256||hash(await io.read(e.poolPath))!==e.poolSha256||hash(String(c.writerBrief??''))!==e.writerBriefSha256)return null;await chrome();
   }else if(e.kind==='normal_independent_interview_source'){

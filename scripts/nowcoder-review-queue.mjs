@@ -276,7 +276,7 @@ export async function runReviewTick({root,candidates,legacy,kind,slot,loadSkills
     const old=legacyReservations(legacy),previous=await rows(attemptsDir,/^[a-f0-9]{64}\.json$/u);
     if(previous.some(e=>e.slot===slot&&e.kind===kind))return {state:'slot_used',canPublish:false};
     if(normalPolicySha256&&previous.some(e=>e.workflowMode==='future_normal'&&['normal_dispatching','normal_uncertain'].includes(e.state)))return {state:'normal_prior_uncertain',canPublish:false};
-    let normalSlotPath,sourceTries=1;
+    let normalSlotPath,sourceTries=1,priorCheckedSourceIds=[];
     if(normalPolicySha256){
       const dir=join(root,'normal-slots');await mkdir(dir,{recursive:true,mode:0o700});
       if(await realpath(dir)!==dir)reject('normal slot directory redirected');
@@ -284,6 +284,7 @@ export async function runReviewTick({root,candidates,legacy,kind,slot,loadSkills
       try{await lstat(normalSlotPath);const oldSlot=await boundedJson(normalSlotPath);
         if(normal?.policy?.scope!==hourlyScope||!slotSourceRetryAllowed(oldSlot,now())||oldSlot.slot!==slot||oldSlot.normalPolicySha256!==normalPolicySha256)return {state:'slot_used',canPublish:false};
         sourceTries=oldSlot.sourceTries+1;
+        if(oldSlot.checkedSourceIds!==undefined){if(!Array.isArray(oldSlot.checkedSourceIds)||oldSlot.checkedSourceIds.length>15||!oldSlot.checkedSourceIds.every(x=>typeof x==='string'&&/^[a-f0-9]{12}$/u.test(x)))reject('invalid prior source-discovery receipt');priorCheckedSourceIds=oldSlot.checkedSourceIds;}
       }catch(e){if(e.code!=='ENOENT')throw e;}
       if(normal?.policy?.scope===hourlyScope&&kind==='comments'&&reviewAccount(kind,slot).browser==='chrome'&&recentChromeArticle(legacy,now()))return {state:'cooldown_wait',canPublish:false};
       if(normal?.policy?.scope===hourlyScope&&typeof normal.admit==='function'){
@@ -297,8 +298,8 @@ export async function runReviewTick({root,candidates,legacy,kind,slot,loadSkills
     // The normal provider may use the original read-only plugin while this
     // same review lock is held; historical human sources are not converted.
     let supplied;
-    try{supplied=normalPolicySha256&&normal.prepare?await normal.prepare({kind,slot,account:reviewAccount(kind,slot),reserved:[...reserved],reservedIds:[...reservedIds],legacy:old,sourceTries}):candidates;}
-    catch(e){if(!normalSlotPath)throw e;const empty=normal?.policy?.scope===hourlyScope&&e.code==='NORMAL_SOURCE_EMPTY';const h={schemaVersion:1,slot,kind,account:reviewAccount(kind,slot),normalPolicySha256,state:empty?'no_eligible':'held',...(empty?{sourceTries,checkedAt:new Date(now()).toISOString()}:{}),reason:String(e.message).slice(0,200),canPublish:false};await atomicJson(normalSlotPath,h);return h;}
+    try{supplied=normalPolicySha256&&normal.prepare?await normal.prepare({kind,slot,account:reviewAccount(kind,slot),reserved:[...reserved],reservedIds:[...reservedIds],legacy:old,sourceTries,priorCheckedSourceIds}):candidates;}
+    catch(e){if(!normalSlotPath)throw e;const empty=normal?.policy?.scope===hourlyScope&&e.code==='NORMAL_SOURCE_EMPTY';const checked=e.checkedSourceIds??[];if(empty&&(!Array.isArray(checked)||checked.length>5||!checked.every(x=>typeof x==='string'&&/^[a-f0-9]{12}$/u.test(x))))reject('invalid source-discovery receipt');const h={schemaVersion:1,slot,kind,account:reviewAccount(kind,slot),normalPolicySha256,state:empty?'no_eligible':'held',...(empty?{sourceTries,checkedAt:new Date(now()).toISOString(),...(checked.length||priorCheckedSourceIds.length?{checkedSourceIds:[...new Set([...priorCheckedSourceIds,...checked])]}:{})}:{}),reason:String(e.message).slice(0,200),canPublish:false};await atomicJson(normalSlotPath,h);return h;}
     if(!Array.isArray(supplied)||supplied.length>1000)reject('invalid candidate supply');
     const choices=supplied.map(x=>validateCandidate(x,!!normalPolicySha256)).filter(approvedKind).filter(x=>(x.kind==='reply'?'comments':'articles')===kind).filter(x=>normal?.policy?.scope!==hourlyScope||kind==='comments'||x.kind===(slot.endsWith('-article-am')?'interview':'discussion'));
     const x=choices.find(c=>(c.kind!=='reply'||(now()-Date.parse(c.context.observedAt)>=0&&now()-Date.parse(c.context.observedAt)<=30*60_000))&&!sourceIdentities(c).some(u=>reserved.has(u)||sourceIdAliases(u).some(id=>reservedIds.has(id)))&&!reservedByLegacy(c,old));

@@ -321,3 +321,11 @@ it('holds only Chrome comment after a real same-account article, preserving Edge
  await writeFile(join(root,'normal-slots','2026-12-30-pm.json'),JSON.stringify({...r,checkedAt:new Date(t+45*60000).toISOString()}));
  expect(await nextNormalSlot(root,policy,new Date(t+45*60000))).toEqual({kind:'comments',slot:'2026-12-30-comment-19'}); // Edge independent.
 });
+
+it('carries exactly checked real source IDs over a no-send article retry without changing slot',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'hot-retry-ids-')),policy={schemaVersion:1,mode:'future_normal_authorized',ownerApprovalMessageId:'fixture-owner',approvedAt:'2026-12-30T08:25:20Z',effectiveDate:'2026-12-30',effectiveAt:'2026-12-30T09:30:00Z',scope:'hourly_non_promotional_operations'};
+ let time=Date.parse('2026-12-30T10:30:00Z');const previous:string[][]=[];
+ const normal={policy,admit:async()=>({wait:false}),prepare:async(r:any)=>{previous.push(r.priorCheckedSourceIds);throw Object.assign(Error('no new eligible hot source'),{code:'NORMAL_SOURCE_EMPTY',checkedSourceIds:r.sourceTries===1?['a'.repeat(12)]:['b'.repeat(12)]})},preflight:async()=>{throw Error('must not dispatch')},send:async()=>{throw Error('must not dispatch')},calibrate:async()=>{throw Error('must not draft')}};
+ const opts={root,candidates:[],legacy:ledger(),kind:'articles',slot:'2026-12-30-pm',now:()=>time,normal,loadSkills:async()=>{throw Error('must not draft')},generate:async()=>{throw Error('must not draft')},review:async()=>{throw Error('must not draft')}};
+ expect((await runReviewTick(opts)).state).toBe('no_eligible');time+=15*60000;expect((await runReviewTick(opts)).state).toBe('no_eligible');time+=15*60000;expect((await runReviewTick(opts)).state).toBe('no_eligible');expect(previous).toEqual([[],['a'.repeat(12)],['a'.repeat(12),'b'.repeat(12)]]);
+});

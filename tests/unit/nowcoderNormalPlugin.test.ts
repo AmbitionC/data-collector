@@ -235,3 +235,22 @@ it('hourly provider waits read-only during cooldown and varies only query on a p
  expect(empty.calls.filter(x=>x[2]==='search').map(x=>x[4])).toEqual(['Agent 项目 怎么做','面试 怎么准备','RAG 评测']);
  expect(empty.sends).toBe(0);
 });
+
+describe('original live hot list for restored PM article',()=>{
+ it.each(['feed','discuss','own','image','unknown-uid','reserved','previous-round','source-drift','brief-drift'])('uses only fresh genuine captured hot candidates (%s)',async fault=>{
+  const home='/synthetic/home',root=home+'/.data-collector/nowcoder-review-only/test',files=new Map<string,Buffer>(),at=()=>Date.parse('2026-12-30T10:45:00Z');
+  const url=fault==='discuss'?'https://www.nowcoder.com/discuss/234567':'https://www.nowcoder.com/feed/main/detail/88f10f7de6ca44b88025d705093eed02', sid=hashText(url).slice(0,12);
+  const path=home+'/Documents/data-collector/牛客网/'+sid+'-fixture/source.json',skillPath=home+'/.codex/skills/ops-writing-guardrails/references/hot-post-evidence.md',skill=Buffer.from('历史写作参考，不作候选白名单。');files.set(skillPath,skill);
+  const doc={source:'nowcoder',canonicalUrl:url,title:'实习新人先问还是先查',text:'如果新人遇到系统问题，应先区分线上故障和本地卡点。',author:'外部作者',images:fault==='image'?[{}]:[],sourceMetadata:{contentAccess:'full',authorUid:fault==='own'?chrome.accountId:fault==='unknown-uid'?undefined:'777777',authorUidEvidence:'visible_main_post_profile_anchor'}};files.set(path,Buffer.from(JSON.stringify({document:doc})));
+  const calls:string[][]=[],read=async(p:string)=>{if(!files.has(p))throw Error('missing');return files.get(p)!};let hotCalls=0;
+  const io={read,missing:async(p:string)=>!files.has(p),atomic:async(p:string,b:Buffer)=>{files.set(p,b)},mkdir:async()=>{},health:async()=>({ok:true,version:'fixture',nowcoderOperationsActive:false,nowcoderArticlesActive:false,directedRunActive:false}),publicBody:async()=>{throw Error('no public body')},hotList:async()=>{hotCalls++;return [{url,sourceId:sid,title:doc.title,hot:200}]},
+   run:async(args:string[])=>{calls.push(args);if(args[0]==='collect')return path.replace('source.json','index.md');if(args[2]==='recovery')return {status:'ready',requiresUser:false,canPrepareNewWork:true};if(args[2]==='limits')return {verification:null,policy:{minIntervalMs:120000},usage:{last24Hours:0}};if(args[2]==='account')return {kind:'account',identity:{userId:chrome.accountId,nickname:'fixture',profileUrl:'https://www.nowcoder.com/users/'+chrome.accountId,observedAt:new Date(at()).toISOString()}};throw Error('unexpected '+args)}};
+  const a=createNormalPluginAdapter({home,root,policy:{...policy,scope:'hourly_non_promotional_operations'},hotEvidenceSha256:hashText(skill.toString()),io,now:at});
+  const good=['feed','discuss','source-drift','brief-drift'].includes(fault), req={kind:'articles',slot:'2026-12-30-pm',account:chrome,reserved:fault==='reserved'?[url]:[],reservedIds:[],priorCheckedSourceIds:fault==='previous-round'?[sid]:[],legacy:ledger()};
+  if(!good){await expect(a.prepare(req)).rejects.toMatchObject({code:'NORMAL_SOURCE_EMPTY'});expect(hotCalls).toBe(1);expect(calls.some(x=>x[2]==='publish')).toBe(false);if(['reserved','previous-round'].includes(fault))expect(calls.some(x=>x[0]==='collect')).toBe(false);return;}
+  const c=await a.prepare(req);expect(hotCalls).toBe(1);expect(c).toHaveLength(1);expect(c[0].kind).toBe('discussion');expect(c[0].sourceUrl).toBe(url);expect(c[0].material).toContain(doc.text);expect(c[0].writerBrief).not.toContain(doc.text);
+  if(fault==='source-drift')files.set(path,Buffer.from('changed'));if(fault==='brief-drift')c[0].writerBrief+='伪造事实';
+  const draft={title:'先确定风险再决定要不要问',body:'如果影响线上用户，先通知同事；本地问题先自行排查。'};
+  const pre=await a.preflight({id:'a'.repeat(64),kind:'articles',account:chrome,draft,draftSha256:hashText(JSON.stringify(draft)),workflowMode:'future_normal',publicationKey:'fixture'},c[0]);expect(!!pre).toBe(!fault.endsWith('drift'));expect(calls.some(x=>x[2]==='publish')).toBe(false);
+ });
+});
