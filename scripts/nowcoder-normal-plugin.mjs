@@ -100,7 +100,14 @@ export function createNormalPluginAdapter({home,root,policy,hotEvidenceSha256,io
  async function save(c,e){const raw=Buffer.from(JSON.stringify(e)),digest=hash(raw);await io.mkdir(join(root,'evidence'));const p=join(root,'evidence','normal-'+digest+'.json');if(await io.missing(p))await io.atomic(p,raw);if(hash(await io.read(p))!==digest)fail('normal evidence drift');c.sourceReceiptSha256=digest;receipts.set(digest,{path:p,e});return c}
  async function comment(r){
   await idle();await limits('comments');if(!roleEq(await json(routePath),ROUTES.edge))fail('default route not verified');
-  const search=await io.run(['nowcoder','ops','search','--query','Agent 面经','--limit','10']);
+  // Reuse the previous autopilot HELP/COMMENT query vocabulary, without
+  // its extra searches or old publishing policy. A stable slot has one page.
+  const day=Math.floor(Date.parse(r.slot.slice(0,10)+'T00:00:00Z')/86400000);
+  const anchor=Math.floor(Date.parse('2026-12-30T00:00:00Z')/86400000);
+  if(!Number.isSafeInteger(day))fail('invalid comment discovery slot date');
+  const queries=r.slot.endsWith('-chrome')?['面试 怎么准备','RAG 评测']:['实习 请教','Agent 项目 怎么做'];
+  const query=queries[((day-anchor)%queries.length+queries.length)%queries.length];
+  const search=await io.run(['nowcoder','ops','search','--query',query,'--limit','10']);
   if(!Array.isArray(search.candidates)||search.candidates.length>10)fail('invalid source search');
   const choices=search.candidates.filter(c=>urlOk(c.url)&&c.sourceId===sourceId(c.url)&&safeText(c.title)&&!/内推|招聘/u.test(c.title)&&Number.isFinite(Date.parse(c.publishedAt))&&now()-Date.parse(c.publishedAt)>=0&&!reserved({sourceUrl:c.url},r));
   const seen=new Set(),rejected={source:0,own:0,used:0,context:0};

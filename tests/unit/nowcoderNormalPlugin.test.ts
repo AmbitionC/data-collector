@@ -50,6 +50,20 @@ function fixture(fault:string){
  };
  return {home,root,io,calls,files,route,op,get sends(){return sends}};
 }
+describe('one legacy useful-question search per existing slot',()=>{
+ it.each([
+  ['2026-12-30-am','实习 请教'],
+  ['2026-12-30-chrome','面试 怎么准备'],
+  ['2026-12-31-am','Agent 项目 怎么做'],
+  ['2026-12-31-chrome','RAG 评测'],
+ ])('keeps the original search budget and rotates %s',async(slot,query)=>{
+  const f=fixture('all-ineligible');
+  const a=createNormalPluginAdapter({home:f.home,root:f.root,policy,io:f.io,now});
+  await expect(a.prepare({kind:'comments',slot,account:slot.endsWith('chrome')?chrome:edge,reserved:[],reservedIds:[],legacy:ledger()})).rejects.toThrow('无合格候选');
+  expect(f.calls.filter(x=>x[2]==='search')).toEqual([['nowcoder','ops','search','--query',query,'--limit','10']]);
+  expect(f.sends).toBe(0);
+ });
+});
 describe('original normal plugin adapter with fake CLI only',()=>{
  it.each(['ok','chrome','own-source','renamed-own-source','missing-author-uid','route-switch-after-draft','nonzero-comments','older-valid','known-own-reply','known-own-text','own-name-visible','incomplete-comments','comment-images','missing-ledger','wrong-owner','verification','collection-busy','uncertain','first-ineligible','first-network','all-ineligible'])('uses original source/owner/coverage/normal CLI sequence (%s)',async fault=>{
   const f=fixture(fault), account=fault==='chrome'?chrome:edge,at=fault==='chrome'?Date.parse('2026-12-29T05:30:00Z'):time;
