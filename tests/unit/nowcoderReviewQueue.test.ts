@@ -293,3 +293,17 @@ it('hourly normal source retry is bounded, never dispatches and preserves same-d
  time+=15*60000;expect((await runReviewTick(opts)).state).toBe('slot_used');
  expect(prepares).toBe(3);
 });
+
+it('waits without reserving a comment hour, retries explicit empty supply, never retries unknown prepare',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'hourly-comment-cooldown-'));
+ const policy={schemaVersion:1,mode:'future_normal_authorized',ownerApprovalMessageId:'fixture-owner',approvedAt:'2026-12-30T08:25:20Z',effectiveDate:'2026-12-30',effectiveAt:'2026-12-30T09:30:00Z',scope:'hourly_non_promotional_operations'};
+ let time=Date.parse('2026-12-30T09:30:00Z'),wait=true,tries:number[]=[];
+ const normal={policy,admit:async()=>({wait}),prepare:async(r:any)=>{tries.push(r.sourceTries);if(r.sourceTries===3)throw Error('unknown network failure');throw Object.assign(Error('zero eligible sources'),{code:'NORMAL_SOURCE_EMPTY'})},preflight:async()=>{throw Error('must not dispatch')},send:async()=>{throw Error('must not dispatch')},calibrate:async()=>{throw Error('must not generate')}};
+ const opts={root,candidates:[],legacy:ledger(),kind:'comments',slot:'2026-12-30-comment-17',now:()=>time,normal,loadSkills:async()=>{throw Error('must not generate')},generate:async()=>{throw Error('must not generate')},review:async()=>{throw Error('must not generate')}};
+ expect((await runReviewTick(opts)).state).toBe('cooldown_wait');expect(tries).toEqual([]);
+ time+=7*60000;wait=false;expect((await runReviewTick(opts)).state).toBe('no_eligible');
+ time+=14*60000;expect((await runReviewTick(opts)).state).toBe('slot_used');
+ time+=60000;expect((await runReviewTick(opts)).state).toBe('no_eligible');
+ time+=15*60000;expect((await runReviewTick(opts)).state).toBe('held');
+ time+=15*60000;expect((await runReviewTick(opts)).state).toBe('slot_used');expect(tries).toEqual([1,2,3]);
+});

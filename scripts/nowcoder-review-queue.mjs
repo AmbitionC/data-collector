@@ -282,9 +282,13 @@ export async function runReviewTick({root,candidates,legacy,kind,slot,loadSkills
       if(await realpath(dir)!==dir)reject('normal slot directory redirected');
       normalSlotPath=join(dir,slot+'.json');
       try{await lstat(normalSlotPath);const oldSlot=await boundedJson(normalSlotPath);
-        if(normal?.policy?.scope!==hourlyScope||kind!=='articles'||!slotSourceRetryAllowed(oldSlot,now())||oldSlot.slot!==slot||oldSlot.normalPolicySha256!==normalPolicySha256)return {state:'slot_used',canPublish:false};
+        if(normal?.policy?.scope!==hourlyScope||!slotSourceRetryAllowed(oldSlot,now())||oldSlot.slot!==slot||oldSlot.normalPolicySha256!==normalPolicySha256)return {state:'slot_used',canPublish:false};
         sourceTries=oldSlot.sourceTries+1;
       }catch(e){if(e.code!=='ENOENT')throw e;}
+      if(normal?.policy?.scope===hourlyScope&&typeof normal.admit==='function'){
+        try{if((await normal.admit({kind,slot})).wait===true)return {state:'cooldown_wait',canPublish:false};}
+        catch(e){const h={schemaVersion:1,slot,kind,account:reviewAccount(kind,slot),normalPolicySha256,state:'held',reason:String(e.message).slice(0,200),canPublish:false};await atomicJson(normalSlotPath,h);return h;}
+      }
       await atomicJson(normalSlotPath,{schemaVersion:1,slot,kind,account:reviewAccount(kind,slot),normalPolicySha256,state:'reserved',...(normal?.policy?.scope===hourlyScope?{sourceTries}:{}),canPublish:false});
     }
     for(const p of previous){if(!Array.isArray(p.identities)||!p.identities.length)reject('invalid review ledger');old.urls.push(...p.identities);}
@@ -292,8 +296,8 @@ export async function runReviewTick({root,candidates,legacy,kind,slot,loadSkills
     // The normal provider may use the original read-only plugin while this
     // same review lock is held; historical human sources are not converted.
     let supplied;
-    try{supplied=normalPolicySha256&&normal.prepare?await normal.prepare({kind,slot,account:reviewAccount(kind,slot),reserved:[...reserved],reservedIds:[...reservedIds],legacy:old}):candidates;}
-    catch(e){if(!normalSlotPath)throw e;const h={schemaVersion:1,slot,kind,account:reviewAccount(kind,slot),normalPolicySha256,state:'held',reason:String(e.message).slice(0,200),canPublish:false};await atomicJson(normalSlotPath,h);return h;}
+    try{supplied=normalPolicySha256&&normal.prepare?await normal.prepare({kind,slot,account:reviewAccount(kind,slot),reserved:[...reserved],reservedIds:[...reservedIds],legacy:old,sourceTries}):candidates;}
+    catch(e){if(!normalSlotPath)throw e;const empty=normal?.policy?.scope===hourlyScope&&e.code==='NORMAL_SOURCE_EMPTY';const h={schemaVersion:1,slot,kind,account:reviewAccount(kind,slot),normalPolicySha256,state:empty?'no_eligible':'held',...(empty?{sourceTries,checkedAt:new Date(now()).toISOString()}:{}),reason:String(e.message).slice(0,200),canPublish:false};await atomicJson(normalSlotPath,h);return h;}
     if(!Array.isArray(supplied)||supplied.length>1000)reject('invalid candidate supply');
     const choices=supplied.map(x=>validateCandidate(x,!!normalPolicySha256)).filter(approvedKind).filter(x=>(x.kind==='reply'?'comments':'articles')===kind).filter(x=>normal?.policy?.scope!==hourlyScope||kind==='comments'||x.kind===(slot.endsWith('-article-am')?'interview':'discussion'));
     const x=choices.find(c=>(c.kind!=='reply'||(now()-Date.parse(c.context.observedAt)>=0&&now()-Date.parse(c.context.observedAt)<=30*60_000))&&!sourceIdentities(c).some(u=>reserved.has(u)||sourceIdAliases(u).some(id=>reservedIds.has(id)))&&!reservedByLegacy(c,old));
@@ -422,7 +426,7 @@ export async function nextNormalSlot(root,policy,now){
   for(const x of available){
     if(previous.some(e=>e.slot===x.slot&&e.kind===x.kind))continue;
     const path=join(root,'normal-slots',x.slot+'.json');
-    try{const r=await boundedJson(path);if(x.kind==='articles'&&r.slot===x.slot&&r.normalPolicySha256===hashText(JSON.stringify(policy))&&slotSourceRetryAllowed(r,at))return x;}
+    try{const r=await boundedJson(path);if(r.slot===x.slot&&r.normalPolicySha256===hashText(JSON.stringify(policy))&&slotSourceRetryAllowed(r,at))return x;}
     catch(e){if(e.code==='ENOENT')return x;throw e;}
   }
   return null;

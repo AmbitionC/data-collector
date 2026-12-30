@@ -224,3 +224,14 @@ it('restored hourly policy refuses a second comment during the rolling hour, bef
  await expect(a.prepare({kind:'comments',slot:'2026-12-30-comment-17',account:edge,reserved:[],reservedIds:[],legacy:ledger()})).rejects.toThrow('original comment limits held');
  expect(f.calls.some(x=>x[2]==='search')).toBe(false);expect(f.sends).toBe(0);
 });
+
+it('hourly provider waits read-only during cooldown and varies only query on a proven empty supply',async()=>{
+ const p={...policy,scope:'hourly_non_promotional_operations'}, held=fixture('hourly-recent-send');
+ const a=createNormalPluginAdapter({home:held.home,root:held.root,policy:p,io:held.io,now});
+ expect(await a.admit({kind:'comments',slot:'2026-12-30-comment-17'})).toEqual({wait:true});
+ expect(held.calls).toEqual([['nowcoder','ops','limits']]);expect(held.sends).toBe(0);
+ const empty=fixture('all-ineligible'), b=createNormalPluginAdapter({home:empty.home,root:empty.root,policy:p,io:empty.io,now});
+ for(const sourceTries of [1,2,3])await expect(b.prepare({kind:'comments',slot:'2026-12-30-comment-17',account:edge,reserved:[],reservedIds:[],legacy:ledger(),sourceTries})).rejects.toMatchObject({code:'NORMAL_SOURCE_EMPTY'});
+ expect(empty.calls.filter(x=>x[2]==='search').map(x=>x[4])).toEqual(['Agent 项目 怎么做','面试 怎么准备','RAG 评测']);
+ expect(empty.sends).toBe(0);
+});

@@ -90,6 +90,15 @@ export function createNormalPluginAdapter({home,root,policy,hotEvidenceSha256,io
   const l=r.limits,ar=h.articleRuntime,commentQuota=Number.isInteger(l?.policy?.maxPerHour)&&l.policy.maxPerHour>0&&Number.isInteger(l?.policy?.maxPer24Hours)&&l.policy.maxPer24Hours>0&&Number.isInteger(l?.usage?.lastHour)&&Number.isInteger(l?.usage?.last24Hours)&&(l.usage.lastHour>=l.policy.maxPerHour||l.usage.last24Hours>=l.policy.maxPer24Hours);
   if(kind==='articles'&&r.status==='waiting'&&r.code==='PUBLISH_WAIT'&&r.requiresUser===false&&r.canPrepareNewWork===false&&r.verification===null&&l?.verification===null&&Number.isFinite(Date.parse(l.nextAllowedAt))&&Date.parse(l.nextAllowedAt)>now()&&commentQuota&&ar?.connected===true&&ar.browserFamily==='chrome'&&ar.active===false&&ar.version===h.version&&typeof h.buildId==='string'&&ar.buildId===h.buildId&&ar.capabilities?.includes('nowcoder-article-publishing-v1'))return;
   fail('original recovery gate held')}
+ // Do not consume a future hourly slot just because the previous real
+ // comment's rolling hour has not elapsed. Only known quota/interval waits
+ // are retryable reads; the existing recovery gate handles every other hold.
+ async function admit(r){
+  if(policy.scope!=='hourly_non_promotional_operations'||r.kind!=='comments')return {wait:false};
+  const l=await io.run(['nowcoder','ops','limits']);
+  const valid=l.verification===null&&Number.isInteger(l.policy?.maxPerHour)&&l.policy.maxPerHour>0&&l.policy.maxPerHour<=2&&Number.isInteger(l.policy?.maxPer24Hours)&&l.policy.maxPer24Hours>0&&l.policy.maxPer24Hours<=15&&l.policy.minIntervalMs>=120000&&Number.isInteger(l.usage?.lastHour)&&l.usage.lastHour>=0&&Number.isInteger(l.usage?.last24Hours)&&l.usage.last24Hours>=0;
+  return {wait:valid&&(l.usage.lastHour>0||l.usage.last24Hours>=l.policy.maxPer24Hours||Number.isFinite(Date.parse(l.nextAllowedAt))&&Date.parse(l.nextAllowedAt)>now())};
+ }
  async function limits(kind){const l=await io.run(['nowcoder',kind==='comments'?'ops':'articles','limits']);if(l.verification!==null||l.nextAllowedAt&&Date.parse(l.nextAllowedAt)>now()||!l.policy||!l.usage)fail('original limits held');if(!(l.policy.minIntervalMs>=120000))fail('original interval held');if(kind==='comments'&&(!(l.policy.maxPerHour>0&&l.policy.maxPerHour<=2&&l.policy.maxPer24Hours>0&&l.policy.maxPer24Hours<=15)||!(l.usage.lastHour<l.policy.maxPerHour&&l.usage.last24Hours<l.policy.maxPer24Hours)||(policy.scope==='hourly_non_promotional_operations'&&l.usage.lastHour!==0)))fail('original comment limits held')}
  function identity(p,a){if(p.kind!=='account'||p.identity?.userId!==a.accountId||p.identity.profileUrl!=='https://www.nowcoder.com/users/'+a.accountId||!p.identity.nickname||!(now()-Date.parse(p.identity.observedAt)>=0&&now()-Date.parse(p.identity.observedAt)<=300000))fail('actual account not verified');return p.identity}
  async function chrome(){return identity(await io.run(['nowcoder','articles','account','--browser','chrome','--account','544222414']),ROUTES.chrome)}
@@ -108,7 +117,7 @@ export function createNormalPluginAdapter({home,root,policy,hotEvidenceSha256,io
   const queries=r.slot.endsWith('-chrome')?['面试 怎么准备','RAG 评测']:['实习 请教','Agent 项目 怎么做'];
   const hourlyQueries=['实习 请教','Agent 项目 怎么做','面试 怎么准备','RAG 评测','简历 求建议','LangGraph','秋招 怎么复习','Agent 工具调用'];
   const hour=r.slot.match(/-comment-(\d{2})$/u);
-  const query=hour?hourlyQueries[((day-anchor+Number(hour[1]))%hourlyQueries.length+hourlyQueries.length)%hourlyQueries.length]:queries[((day-anchor)%queries.length+queries.length)%queries.length];
+  const query=hour?hourlyQueries[((day-anchor+Number(hour[1])+(r.sourceTries??1)-1)%hourlyQueries.length+hourlyQueries.length)%hourlyQueries.length]:queries[((day-anchor)%queries.length+queries.length)%queries.length];
   const search=await io.run(['nowcoder','ops','search','--query',query,'--limit','10']);
   if(!Array.isArray(search.candidates)||search.candidates.length>10)fail('invalid source search');
   const choices=search.candidates.filter(c=>urlOk(c.url)&&c.sourceId===sourceId(c.url)&&safeText(c.title)&&!/内推|招聘/u.test(c.title)&&Number.isFinite(Date.parse(c.publishedAt))&&now()-Date.parse(c.publishedAt)>=0&&!reserved({sourceUrl:c.url},r));
@@ -139,7 +148,7 @@ export function createNormalPluginAdapter({home,root,policy,hotEvidenceSha256,io
   const candidate={schemaVersion:1,kind:'reply',sourceUrl:x.url,aliases:[],material,materialSha256:hash(material),sourceReceiptSha256:'',approvedForModel:true,sourceReview:'verified_public',scope:'non_promotional',title:c.post.title,context:{titleState:'present',commentsComplete:true,hasImages:false,...(c.comments.length?{managedReplyClear:true,visibleCommentAuthorIdentity:'unknown'}:{noOwnReply:true}),noOwnSource:true,observedAt:c.readAt,contextSha256:context.conversationHash}};
   return [await save(candidate,{schemaVersion:1,kind:'normal_plugin_public_source',basis:'original_plugin_observed_source_not_human_receipt',sourceUrl:x.url,sourceId:x.sourceId,sourcePath,sourceSha256:hash(raw),opPath,operationId:context.id,revision:context.revision,contextHash:context.contextHash,conversationHash:context.conversationHash,observedAt:c.readAt,authorStableUidVerified:true,authorUidSha256:hash(String(d.sourceMetadata.authorUid)),authorDisplayNameDifferent:true,priorOwnSourceExcluded:true,observedComments:c.comments.length,managedReplyClear:true,visibleCommentAuthorIdentity:c.comments.length?'unknown':'no_comments',materialSha256:candidate.materialSha256})];
   }
-  if(seen.size)fail('已查'+seen.size+'条，原文/作者UID/图片不合格'+rejected.source+'，本人来源'+rejected.own+'，既有机会/发送'+rejected.used+'，语境不足'+rejected.context+'；无合格候选，未发送');
+  if(seen.size){const message='已查'+seen.size+'条，原文/作者UID/图片不合格'+rejected.source+'，本人来源'+rejected.own+'，既有机会/发送'+rejected.used+'，语境不足'+rejected.context+'；无合格候选，未发送';if(policy.scope==='hourly_non_promotional_operations')throw Object.assign(Error(message),{code:'NORMAL_SOURCE_EMPTY'});fail(message);}
   return [];
  }
  // Use only the existing approved hot-topic pool (the Skill pins its file
@@ -287,5 +296,5 @@ export function createNormalPluginAdapter({home,root,policy,hotEvidenceSha256,io
   if(vr?.accountId!==a.account.accountId||vr.title!==d.title||norm(vr.body)!==norm(d.body)||vr.url!==vp?.postUrl)return {publication:ap,verification:vp};
   return {publication:{...ap,account:a.account},verification:{...vp,account:a.account}};
  }
- return {policy,prepare,preflight,send,close};
+ return {policy,admit,prepare,preflight,send,close};
 }
