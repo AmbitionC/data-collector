@@ -50,6 +50,7 @@ const COMPANIES: readonly CompanyDefinition[] = [
   { id: 'other', label: 'OPPO', aliases: [/OPPO|欧珀/i] },
   { id: 'other', label: 'vivo', aliases: [/\bvivo\b|维沃/i] },
   { id: 'other', label: 'Shopee', aliases: [/\bShopee\b|虾皮/i] },
+  { id: 'other', label: '商汤', aliases: [/商汤|\bSenseTime\b/i] },
 ];
 
 const BUSINESS_UNITS: readonly [RegExp, string][] = [
