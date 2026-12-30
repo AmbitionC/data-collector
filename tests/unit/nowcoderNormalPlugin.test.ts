@@ -36,7 +36,7 @@ function fixture(fault:string){
   mkdir:async()=>{}, health:async()=>({ok:true,version:'fixture',nowcoderOperationsActive:false,nowcoderArticlesActive:false,directedRunActive:false}),
   run:async(args:string[],opts?:any)=>{calls.push(args);const a=args[2];
    if(a==='recovery')return {status:'ready',requiresUser:fault==='verification',canPrepareNewWork:true};
-   if(a==='limits')return {verification:null,policy:{minIntervalMs:120000,maxPerHour:2,maxPer24Hours:15},usage:{lastHour:0,last24Hours:1}};
+   if(a==='limits')return {verification:null,policy:{minIntervalMs:120000,maxPerHour:2,maxPer24Hours:15},usage:{lastHour:fault==='hourly-recent-send'?1:0,last24Hours:1}};
    if(a==='account'){const wanted=args[1]==='articles'?chrome:JSON.parse(files.get(route)!.toString());return {kind:'account',identity:who(fault==='wrong-owner'?{...wanted,accountId:'999'}:wanted),commentAccount:wanted};}
    if(a==='search')return {candidates:[...(['first-ineligible','first-network','all-ineligible'].includes(fault)?[{sourceId:badId,url:badUrl,title,publishedAt:new Date(time-1000).toISOString()}]:[]),...(fault==='all-ineligible'?[]:[{sourceId:sid,url,title,publishedAt:new Date(time-(fault==='older-valid'?8*86400000:1000)).toISOString()}])]};
    if(args[0]==='collect'){if(args[1]===badUrl&&fault==='first-network')throw Error('network failed');return (args[1]===badUrl?badPath:source).replace('source.json','index.md')+'\n';}
@@ -216,4 +216,11 @@ describe('original captured ordered-list single interview independent of website
   const draft={title:doc.title,body:'自我介绍'};const attempt={id:'a'.repeat(64),kind:'articles',account:chrome,draft,draftSha256:hashText(JSON.stringify(draft)),workflowMode:'future_normal',publicationKey:'normal-fixture-key'};
   expect(!!await a.preflight(attempt,c[0])).toBe(fault==='ok');
  });
+});
+
+it('restored hourly policy refuses a second comment during the rolling hour, before search',async()=>{
+ const f=fixture('hourly-recent-send'), p={...policy,scope:'hourly_non_promotional_operations'};
+ const a=createNormalPluginAdapter({home:f.home,root:f.root,policy:p,io:f.io,now});
+ await expect(a.prepare({kind:'comments',slot:'2026-12-30-comment-17',account:edge,reserved:[],reservedIds:[],legacy:ledger()})).rejects.toThrow('original comment limits held');
+ expect(f.calls.some(x=>x[2]==='search')).toBe(false);expect(f.sends).toBe(0);
 });

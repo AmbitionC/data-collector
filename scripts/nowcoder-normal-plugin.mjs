@@ -90,7 +90,7 @@ export function createNormalPluginAdapter({home,root,policy,hotEvidenceSha256,io
   const l=r.limits,ar=h.articleRuntime,commentQuota=Number.isInteger(l?.policy?.maxPerHour)&&l.policy.maxPerHour>0&&Number.isInteger(l?.policy?.maxPer24Hours)&&l.policy.maxPer24Hours>0&&Number.isInteger(l?.usage?.lastHour)&&Number.isInteger(l?.usage?.last24Hours)&&(l.usage.lastHour>=l.policy.maxPerHour||l.usage.last24Hours>=l.policy.maxPer24Hours);
   if(kind==='articles'&&r.status==='waiting'&&r.code==='PUBLISH_WAIT'&&r.requiresUser===false&&r.canPrepareNewWork===false&&r.verification===null&&l?.verification===null&&Number.isFinite(Date.parse(l.nextAllowedAt))&&Date.parse(l.nextAllowedAt)>now()&&commentQuota&&ar?.connected===true&&ar.browserFamily==='chrome'&&ar.active===false&&ar.version===h.version&&typeof h.buildId==='string'&&ar.buildId===h.buildId&&ar.capabilities?.includes('nowcoder-article-publishing-v1'))return;
   fail('original recovery gate held')}
- async function limits(kind){const l=await io.run(['nowcoder',kind==='comments'?'ops':'articles','limits']);if(l.verification!==null||l.nextAllowedAt&&Date.parse(l.nextAllowedAt)>now()||!l.policy||!l.usage)fail('original limits held');if(!(l.policy.minIntervalMs>=120000))fail('original interval held');if(kind==='comments'&&(!(l.policy.maxPerHour>0&&l.policy.maxPerHour<=2&&l.policy.maxPer24Hours>0&&l.policy.maxPer24Hours<=15)||!(l.usage.lastHour<l.policy.maxPerHour&&l.usage.last24Hours<l.policy.maxPer24Hours)))fail('original comment limits held')}
+ async function limits(kind){const l=await io.run(['nowcoder',kind==='comments'?'ops':'articles','limits']);if(l.verification!==null||l.nextAllowedAt&&Date.parse(l.nextAllowedAt)>now()||!l.policy||!l.usage)fail('original limits held');if(!(l.policy.minIntervalMs>=120000))fail('original interval held');if(kind==='comments'&&(!(l.policy.maxPerHour>0&&l.policy.maxPerHour<=2&&l.policy.maxPer24Hours>0&&l.policy.maxPer24Hours<=15)||!(l.usage.lastHour<l.policy.maxPerHour&&l.usage.last24Hours<l.policy.maxPer24Hours)||(policy.scope==='hourly_non_promotional_operations'&&l.usage.lastHour!==0)))fail('original comment limits held')}
  function identity(p,a){if(p.kind!=='account'||p.identity?.userId!==a.accountId||p.identity.profileUrl!=='https://www.nowcoder.com/users/'+a.accountId||!p.identity.nickname||!(now()-Date.parse(p.identity.observedAt)>=0&&now()-Date.parse(p.identity.observedAt)<=300000))fail('actual account not verified');return p.identity}
  async function chrome(){return identity(await io.run(['nowcoder','articles','account','--browser','chrome','--account','544222414']),ROUTES.chrome)}
  async function commentOwner(id,a){const p=await io.run(['nowcoder','ops','account','--id',id]);if(!roleEq(p.commentAccount,ROUTES[a.browser]))fail('original routed owner mismatch');return identity(p,a)}
@@ -106,7 +106,9 @@ export function createNormalPluginAdapter({home,root,policy,hotEvidenceSha256,io
   const anchor=Math.floor(Date.parse('2026-12-30T00:00:00Z')/86400000);
   if(!Number.isSafeInteger(day))fail('invalid comment discovery slot date');
   const queries=r.slot.endsWith('-chrome')?['面试 怎么准备','RAG 评测']:['实习 请教','Agent 项目 怎么做'];
-  const query=queries[((day-anchor)%queries.length+queries.length)%queries.length];
+  const hourlyQueries=['实习 请教','Agent 项目 怎么做','面试 怎么准备','RAG 评测','简历 求建议','LangGraph','秋招 怎么复习','Agent 工具调用'];
+  const hour=r.slot.match(/-comment-(\d{2})$/u);
+  const query=hour?hourlyQueries[((day-anchor+Number(hour[1]))%hourlyQueries.length+hourlyQueries.length)%hourlyQueries.length]:queries[((day-anchor)%queries.length+queries.length)%queries.length];
   const search=await io.run(['nowcoder','ops','search','--query',query,'--limit','10']);
   if(!Array.isArray(search.candidates)||search.candidates.length>10)fail('invalid source search');
   const choices=search.candidates.filter(c=>urlOk(c.url)&&c.sourceId===sourceId(c.url)&&safeText(c.title)&&!/内推|招聘/u.test(c.title)&&Number.isFinite(Date.parse(c.publishedAt))&&now()-Date.parse(c.publishedAt)>=0&&!reserved({sourceUrl:c.url},r));
@@ -201,9 +203,10 @@ export function createNormalPluginAdapter({home,root,policy,hotEvidenceSha256,io
   // interview receipt is not proof of raw question groups for normal mode.
   // Prioritize its source only through the same independently pinned raw ledger.
   const queued=(await queuedArticles()).filter(c=>['interview','discussion'].includes(c.kind)&&!reserved(c,r));
-  const existing=queued.find(c=>c.kind==='discussion');
+  const hourly=policy.scope==='hourly_non_promotional_operations', morning=hourly&&r.slot.endsWith('-article-am');
+  const existing=morning?undefined:queued.find(c=>c.kind==='discussion');
   if(existing){const p=join(root,'evidence',existing.sourceReceiptSha256+'.json');if(hash(await io.read(p))!==existing.sourceReceiptSha256)fail('source receipt drift');receipts.set(existing.sourceReceiptSha256,{path:p,e:{kind:'normal_existing_public_source',sourceSha256:existing.sourceReceiptSha256}});return [existing]}
-  const hot=await hotDiscussion(r);if(hot.length)return hot;
+  if(!morning){const hot=await hotDiscussion(r);if(hot.length)return hot;if(hourly)return [];}
   const independent=await independentArticle(r);if(independent.length)return independent;
   const s=await json(statePath),pin=s.collectorIdentityProjection;
   // Article selection uses an independently verified publication snapshot. The

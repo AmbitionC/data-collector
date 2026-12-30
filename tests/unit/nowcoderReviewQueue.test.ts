@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 // @ts-expect-error isolated operator CLI module
-import { slotFor, reviewAccount, validateCandidate, sourceIdentities, legacyReservations, runReviewTick, hashText, loadSkillBundle, readApprovedQueue, validateHandoff } from '../../scripts/nowcoder-review-queue.mjs';
+import { slotFor, normalSlotsFor, slotSourceRetryAllowed, nextNormalSlot, reviewAccount, validateCandidate, sourceIdentities, legacyReservations, runReviewTick, hashText, loadSkillBundle, readApprovedQueue, validateHandoff } from '../../scripts/nowcoder-review-queue.mjs';
 const url='https://www.nowcoder.com/discuss/123456';
 const facts='合成RRF练习：两个检索列表均命中文档B。';
 const base=()=>({schemaVersion:1,kind:'discussion',sourceUrl:url,aliases:['https://font-end-journey-resources.oss-cn-hangzhou.aliyuncs.com/interview/example.md'],material:facts,materialSha256:hashText(facts),sourceReceiptSha256:'a'.repeat(64),approvedForModel:true,sourceReview:'verified_public',scope:'non_promotional',title:'RRF 排名练习'});
@@ -246,4 +246,50 @@ describe('future explicitly authorized normal mode boundary',()=>{
    else {expect(['held','needs_revision']).toContain(result.state);expect(sends).toBe(0);}
    const again=await runReviewTick({...opt,normal});expect(again.state).toBe('slot_used');expect(sends).toBe(['ok','uncertain','bad-verify','wrong-url-kind','wrong-receipt-owner'].includes(fault)?1:0);
  });
+});
+
+describe('restored original hourly normal cadence',()=>{
+ const policy={scope:'hourly_non_promotional_operations',effectiveAt:'2026-12-30T09:30:00Z'};
+ it('does not create prior slots and preserves the two original article windows',()=>{
+  expect(normalSlotsFor(new Date('2026-12-30T09:29:59Z'),policy)).toEqual([]);
+  expect(normalSlotsFor(new Date('2026-12-30T09:30:00Z'),policy)).toEqual([{kind:'comments',slot:'2026-12-30-comment-17'}]);
+  expect(normalSlotsFor(new Date('2026-12-30T10:45:00Z'),policy)).toEqual([{kind:'articles',slot:'2026-12-30-pm'},{kind:'comments',slot:'2026-12-30-comment-18'}]);
+  expect(normalSlotsFor(new Date('2026-12-31T02:32:00Z'),policy)).toEqual([{kind:'articles',slot:'2026-12-31-article-am'},{kind:'comments',slot:'2026-12-31-comment-10'}]);
+  expect(normalSlotsFor(new Date('2026-12-31T15:00:00Z'),policy)).toEqual([]);
+  expect(normalSlotsFor(new Date('2026-12-30T23:29:59Z'),policy)).toEqual([]);
+ });
+ it('uses stable hourly keys and scheduled account ownership, not error-based fallbacks',()=>{
+  expect(normalSlotsFor(new Date('2026-12-31T00:29:59Z'),policy)).toEqual([{kind:'comments',slot:'2026-12-31-comment-07'}]);
+  expect(normalSlotsFor(new Date('2026-12-31T00:30:00Z'),policy)).toEqual([{kind:'comments',slot:'2026-12-31-comment-08'}]);
+  expect(reviewAccount('comments','2026-12-31-comment-07')).toEqual({browser:'edge',accountId:'154061340'});
+  expect(reviewAccount('comments','2026-12-31-comment-08')).toEqual({browser:'chrome',accountId:'544222414'});
+ });
+ it('only retries article supply after a confirmed zero-candidate outcome and 15 minutes',()=>{
+  const now=Date.parse('2026-12-31T10:45:00Z'), old={state:'no_eligible',sourceTries:1,checkedAt:new Date(now-900000).toISOString()};
+  expect(slotSourceRetryAllowed(old,now)).toBe(true);
+  for(const x of [{...old,state:'held'},{...old,state:'normal_uncertain'},{...old,state:'reserved'},{...old,sourceTries:3},{...old,checkedAt:new Date(now-899999).toISOString()}])expect(slotSourceRetryAllowed(x,now)).toBe(false);
+ });
+});
+
+it('does not replace an earlier PM article attempt or replay an old comment slot on same day',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'normal-hourly-five-'));await mkdir(join(root,'attempts'));await mkdir(join(root,'normal-slots'));
+ const policy={scope:'hourly_non_promotional_operations',effectiveAt:'2026-12-30T09:30:00Z'};
+ await writeFile(join(root,'attempts','a'.repeat(64)+'.json'),JSON.stringify({kind:'articles',slot:'2026-12-30-pm',state:'normal_published'}));
+ await writeFile(join(root,'normal-slots','2026-12-30-comment-18.json'),JSON.stringify({state:'held'}));
+ expect(await nextNormalSlot(root,policy,new Date('2026-12-30T10:45:00Z'))).toBeNull();
+ expect(await nextNormalSlot(root,policy,new Date('2026-12-30T11:30:00Z'))).toEqual({kind:'comments',slot:'2026-12-30-comment-19'});
+});
+
+it('hourly normal source retry is bounded, never dispatches and preserves same-day authorization',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'hourly-no-source-'));
+ const policy={schemaVersion:1,mode:'future_normal_authorized',ownerApprovalMessageId:'fixture-owner',approvedAt:'2026-12-30T08:25:20Z',effectiveDate:'2026-12-30',effectiveAt:'2026-12-30T09:30:00Z',scope:'hourly_non_promotional_operations'};
+ let time=Date.parse('2026-12-30T10:30:00Z'), prepares=0;
+ const normal={policy,prepare:async()=>{prepares++;return []},preflight:async()=>{throw Error('not dispatched')},send:async()=>{throw Error('not dispatched')},calibrate:async()=>{throw Error('not drafted')}};
+ const opts={root,candidates:[],legacy:ledger(),kind:'articles',slot:'2026-12-30-pm',now:()=>time,normal,loadSkills:async()=>{throw Error('not drafted')},generate:async()=>{throw Error('not drafted')},review:async()=>{throw Error('not drafted')}};
+ expect((await runReviewTick(opts)).state).toBe('no_eligible');
+ time+=14*60000;expect((await runReviewTick(opts)).state).toBe('slot_used');
+ time+=60000;expect((await runReviewTick(opts)).state).toBe('no_eligible');
+ time+=15*60000;expect((await runReviewTick(opts)).state).toBe('no_eligible');
+ time+=15*60000;expect((await runReviewTick(opts)).state).toBe('slot_used');
+ expect(prepares).toBe(3);
 });
