@@ -273,3 +273,39 @@ describe('Nowcoder employer evidence boundaries', () => {
     expect(result.structuredRejected).toContainEqual(expect.objectContaining({ code: 'AGENT_RELEVANCE_INSUFFICIENT' }));
   });
 });
+
+describe('SenseTime employer recognition', () => {
+  it.each(['商汤', '商汤科技', 'SenseTime', 'sensetime'])('accepts complete %s interviews with existing evidence grades', employer => {
+    const document = interview(`${employer} Agent 开发一面面经`);
+    expect(analyzeNowcoderEvidence(document)).toMatchObject({ company: 'other', companyLabel: '商汤', evidenceGrade: 'A' });
+    expect(selectNowcoderPlanCandidates([document], '2026-10-29T00:00:00.000Z', 1, 'latest-search').accepted).toHaveLength(1);
+  });
+
+  it('recognizes the observed employer/title shape without inventing a normalized role', () => {
+    const document = interview('商汤大模型算法应用实习面经（已offer）');
+    expect(analyzeNowcoderEvidence(document)).toMatchObject({ company: 'other', companyLabel: '商汤', evidenceGrade: 'B' });
+    expect(selectNowcoderPlanCandidates([document], '2026-10-29T00:00:00.000Z', 1, 'latest-search').accepted).toHaveLength(1);
+  });
+
+  it('does not infer an employer from an embedded English identifier', () => {
+    const document = interview('Agent 开发一面面经', { text: '我参加了这次一面。1.SenseTimeSDK 怎么调用？2.Agent 状态怎样保存？3.工具调用失败怎样恢复？' });
+    expect(analyzeNowcoderEvidence(document)).toMatchObject({ evidenceGrade: 'C' });
+    expect(analyzeNowcoderEvidence(document).company).toBeUndefined();
+  });
+
+  it.each(['truncated', 'promotion', 'few-questions', 'unrelated-role', 'not-first-hand'] as const)('keeps %s rejection unchanged', reason => {
+    const document = interview('商汤 Agent 开发一面面经');
+    if (reason === 'truncated') { document.truncated = true; document.sourceMetadata = { contentAccess: 'truncated' }; }
+    if (reason === 'promotion') document.text += ' 加微信领取资料。';
+    if (reason === 'few-questions') document.text = '我参加了这次一面。1.Agent 状态怎样保存？2.工具调用怎样恢复？';
+    if (reason === 'unrelated-role') {
+      document.title = '商汤后端开发一面面经';
+      document.text = '我参加了后端开发一面。1.事务隔离级别有哪些？2.索引怎么设计？3.线程池怎样配置？';
+    }
+    if (reason === 'not-first-hand') {
+      document.title = '商汤 Agent 开发记录';
+      document.text = '技术讨论记录。1.Agent 状态怎样保存？2.工具调用怎样恢复？3.上下文怎样压缩？';
+    }
+    expect(selectNowcoderPlanCandidates([document], '2026-10-29T00:00:00.000Z', 1, 'latest-search').accepted).toEqual([]);
+  });
+});
