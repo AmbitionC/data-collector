@@ -285,6 +285,7 @@ export async function runReviewTick({root,candidates,legacy,kind,slot,loadSkills
         if(normal?.policy?.scope!==hourlyScope||!slotSourceRetryAllowed(oldSlot,now())||oldSlot.slot!==slot||oldSlot.normalPolicySha256!==normalPolicySha256)return {state:'slot_used',canPublish:false};
         sourceTries=oldSlot.sourceTries+1;
       }catch(e){if(e.code!=='ENOENT')throw e;}
+      if(normal?.policy?.scope===hourlyScope&&kind==='comments'&&reviewAccount(kind,slot).browser==='chrome'&&recentChromeArticle(legacy,now()))return {state:'cooldown_wait',canPublish:false};
       if(normal?.policy?.scope===hourlyScope&&typeof normal.admit==='function'){
         try{if((await normal.admit({kind,slot})).wait===true)return {state:'cooldown_wait',canPublish:false};}
         catch(e){const h={schemaVersion:1,slot,kind,account:reviewAccount(kind,slot),normalPolicySha256,state:'held',reason:String(e.message).slice(0,200),canPublish:false};await atomicJson(normalSlotPath,h);return h;}
@@ -355,7 +356,9 @@ export async function runReviewTick({root,candidates,legacy,kind,slot,loadSkills
       if(checked?.ok!==true||!sameAccount(checked.account,ready.account)||checked.draftSha256!==ready.draftSha256
         ||checked.sourceReceiptSha256!==ready.sourceReceiptSha256)reject('normal original plugin preflight held');
       if(futureNormalPolicy(normal,kind,slot,now())!==normalPolicySha256||hashText(JSON.stringify(ready.draft))!==ready.draftSha256||hashText(await readFile(prediction.path,'utf8'))!==prediction.sha256)reject('normal dispatch context changed');
-      if(reservedByLegacy(x,legacyReservations(await refreshLegacy())))reject('legacy source reserved before normal dispatch');
+      const dispatchLegacy=await refreshLegacy();
+      if(reservedByLegacy(x,legacyReservations(dispatchLegacy)))reject('legacy source reserved before normal dispatch');
+      if(normal?.policy?.scope===hourlyScope&&kind==='comments'&&ready.account.browser==='chrome'&&recentChromeArticle(dispatchLegacy,now()))reject('Chrome article cooldown before comment dispatch');
       const key='daily-normal-'+slot+'-'+id.slice(0,24);
       const dispatching={...ready,state:'normal_dispatching',publicationKey:key};
       await atomicJson(path,dispatching); // never repeat if the adapter has an ambiguous result
@@ -420,13 +423,26 @@ export function slotSourceRetryAllowed(record,at){
   const since=Date.parse(record?.checkedAt);
   return record?.state==='no_eligible'&&Number.isInteger(record.sourceTries)&&record.sourceTries>=1&&record.sourceTries<3&&Number.isFinite(since)&&at-since>=15*60000;
 }
+// Original shared server spacing remains authoritative. In addition, do not
+// spend the Chrome comment opportunity inside the rolling hour of its article;
+// Edge's independent comment account is unaffected.
+export function recentChromeArticle(legacy,at){
+  return (legacy?.articles??[]).some(a=>a.browser==='chrome'&&a.accountId===roles.articles.accountId&&
+    [a.receipt?.observedAt,...(a.publicationAttempts??[]).filter(p=>['published','dispatching','uncertain'].includes(p.state)).map(p=>p.diagnostics?.submitClickedAt??p.createdAt)]
+    .some(t=>Number.isFinite(Date.parse(t))&&at-Date.parse(t)>=0&&at-Date.parse(t)<60*60000));
+}
 export async function nextNormalSlot(root,policy,now){
   const available=normalSlotsFor(now,policy),at=now.getTime();
   const previous=await rows(join(root,'attempts'),/^[a-f0-9]{64}\.json$/u).catch(e=>{if(e.code==='ENOENT')return [];throw e;});
+  let pendingArticle=false;
   for(const x of available){
     if(previous.some(e=>e.slot===x.slot&&e.kind===x.kind))continue;
+    if(x.kind==='comments'&&reviewAccount(x.kind,x.slot).browser==='chrome'&&pendingArticle)continue;
     const path=join(root,'normal-slots',x.slot+'.json');
-    try{const r=await boundedJson(path);if(r.slot===x.slot&&r.normalPolicySha256===hashText(JSON.stringify(policy))&&slotSourceRetryAllowed(r,at))return x;}
+    try{const r=await boundedJson(path);if(r.slot===x.slot&&r.normalPolicySha256===hashText(JSON.stringify(policy))){
+      if(slotSourceRetryAllowed(r,at))return x;
+      if(x.kind==='articles'&&r.state==='no_eligible'&&Number.isInteger(r.sourceTries)&&r.sourceTries>=1&&r.sourceTries<3)pendingArticle=true;
+    }}
     catch(e){if(e.code==='ENOENT')return x;throw e;}
   }
   return null;

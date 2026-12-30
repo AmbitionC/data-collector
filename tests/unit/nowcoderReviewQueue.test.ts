@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 // @ts-expect-error isolated operator CLI module
-import { slotFor, normalSlotsFor, slotSourceRetryAllowed, nextNormalSlot, reviewAccount, validateCandidate, sourceIdentities, legacyReservations, runReviewTick, hashText, loadSkillBundle, readApprovedQueue, validateHandoff } from '../../scripts/nowcoder-review-queue.mjs';
+import { slotFor, normalSlotsFor, slotSourceRetryAllowed, nextNormalSlot, recentChromeArticle, reviewAccount, validateCandidate, sourceIdentities, legacyReservations, runReviewTick, hashText, loadSkillBundle, readApprovedQueue, validateHandoff } from '../../scripts/nowcoder-review-queue.mjs';
 const url='https://www.nowcoder.com/discuss/123456';
 const facts='合成RRF练习：两个检索列表均命中文档B。';
 const base=()=>({schemaVersion:1,kind:'discussion',sourceUrl:url,aliases:['https://font-end-journey-resources.oss-cn-hangzhou.aliyuncs.com/interview/example.md'],material:facts,materialSha256:hashText(facts),sourceReceiptSha256:'a'.repeat(64),approvedForModel:true,sourceReview:'verified_public',scope:'non_promotional',title:'RRF 排名练习'});
@@ -306,4 +306,18 @@ it('waits without reserving a comment hour, retries explicit empty supply, never
  time+=60000;expect((await runReviewTick(opts)).state).toBe('no_eligible');
  time+=15*60000;expect((await runReviewTick(opts)).state).toBe('held');
  time+=15*60000;expect((await runReviewTick(opts)).state).toBe('slot_used');expect(tries).toEqual([1,2,3]);
+});
+
+it('holds only Chrome comment after a real same-account article, preserving Edge',async()=>{
+ const t=Date.parse('2026-12-30T10:45:00Z'), article={browser:'chrome',accountId:'544222414',publicationAttempts:[{state:'published',diagnostics:{submitClickedAt:new Date(t-120000).toISOString()}}]};
+ expect(recentChromeArticle({articles:[article]},t)).toBe(true);
+ expect(recentChromeArticle({articles:[article]},t+58*60000)).toBe(false);
+ expect(recentChromeArticle({articles:[{...article,accountId:'other'}]},t)).toBe(false);
+ const root=await mkdtemp(join(tmpdir(),'hourly-shared-chrome-'));await mkdir(join(root,'attempts'));await mkdir(join(root,'normal-slots'));
+ const policy={scope:'hourly_non_promotional_operations',effectiveAt:'2026-12-30T09:30:00Z'};
+ const r={slot:'2026-12-30-pm',normalPolicySha256:hashText(JSON.stringify(policy)),state:'no_eligible',sourceTries:1,checkedAt:new Date(t-60000).toISOString()};
+ await writeFile(join(root,'normal-slots','2026-12-30-pm.json'),JSON.stringify(r));
+ expect(await nextNormalSlot(root,policy,new Date(t))).toBeNull(); // Chrome 18:30 waits for priority article retry.
+ await writeFile(join(root,'normal-slots','2026-12-30-pm.json'),JSON.stringify({...r,checkedAt:new Date(t+45*60000).toISOString()}));
+ expect(await nextNormalSlot(root,policy,new Date(t+45*60000))).toEqual({kind:'comments',slot:'2026-12-30-comment-19'}); // Edge independent.
 });
