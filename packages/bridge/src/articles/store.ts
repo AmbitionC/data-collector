@@ -14,14 +14,20 @@ const recordSchema = articleDraftSchema.extend({
   contentHash: z.string().regex(/^[a-f0-9]{64}$/u), createdAt: z.iso.datetime(), updatedAt: z.iso.datetime(),
   status: z.enum(['draft', 'published']), preview: previewSchema.optional(),
   publicationAttempts: z.array(operationPublicationSchema).max(20), receipt: articleReceiptSchema.optional(),
+  prunedAt: z.iso.datetime().optional(), pruneReason: z.string().max(300).optional(),
 }).strict();
 export type NowcoderArticle = z.infer<typeof recordSchema>;
 const normalized = (value: string) => value.replace(/[\u200b-\u200d\ufeff]/gu, '').normalize('NFKC').replace(/\s+/gu, ' ').trim();
+const stripTrailingTags = (value: string) => value.replace(/(?:\s+#[^#\s]{1,24}#)+$/u, '').trim();
 export const articleContentHash = (draft: z.infer<typeof articleDraftContentSchema>): string => createHash('sha256').update(JSON.stringify(articleDraftContentSchema.parse({
   title: draft.title, body: draft.body, browser: draft.browser, accountId: draft.accountId, provenance: draft.provenance, sourceUrls: draft.sourceUrls,
 }))).digest('hex');
+const bodyMatches = (a: string, b: string): boolean => {
+  const x = normalized(a), y = normalized(b);
+  return x === y || stripTrailingTags(x) === stripTrailingTags(y);
+};
 const matches = (entry: ArticleDraft, receipt: ArticleReceipt): boolean => receipt.accountId === entry.accountId
-  && normalized(receipt.title) === normalized(entry.title) && normalized(receipt.body) === normalized(entry.body);
+  && normalized(receipt.title) === normalized(entry.title) && bodyMatches(receipt.body, entry.body);
 
 export class NowcoderArticlesStore {
   private pending: Promise<unknown> = Promise.resolve();
@@ -48,11 +54,15 @@ export class NowcoderArticlesStore {
     let names: string[];
     try { names = (await readdir(this.root)).filter(name => name.endsWith('.json')); }
     catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error; }
-    if (names.length > 1000) throw new HttpError(409, 'ARTICLE_STORE_LIMIT', '本机文章超过1000条，请先核对整理');
+    if (names.length > 5000) throw new HttpError(409, 'ARTICLE_STORE_LIMIT', '本机文章超过5000条，请先核对整理');
     const entries: NowcoderArticle[] = [];
-    for (const name of names) {
-      const id = name.slice(0, -5); if (!articleIdSchema.safeParse(id).success) throw new HttpError(409, 'ARTICLE_CORRUPT', '文章记录文件名损坏，请保留后核对');
-      const entry = await this.get(id); if (!entry) throw new HttpError(409, 'ARTICLE_CORRUPT', '文章记录读取时发生变化，请重试'); entries.push(entry);
+    for (let i = 0; i < names.length; i += 32) {
+      const batch = await Promise.all(names.slice(i, i + 32).map(async name => {
+        const id = name.slice(0, -5); if (!articleIdSchema.safeParse(id).success) throw new HttpError(409, 'ARTICLE_CORRUPT', '文章记录文件名损坏，请保留后核对');
+        const entry = await this.get(id); if (!entry) throw new HttpError(409, 'ARTICLE_CORRUPT', '文章记录读取时发生变化，请重试');
+        return entry;
+      }));
+      entries.push(...batch);
     }
     return entries.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
   }
@@ -65,7 +75,6 @@ export class NowcoderArticlesStore {
     return this.serialize(async () => {
       if (input.id === undefined && input.revision !== undefined) throw new HttpError(400, 'ARTICLE_IMPORT_INVALID', '新文章不接受修订号');
       const content = articleDraftContentSchema.parse({ title: input.title, body: input.body, browser: input.browser, accountId: input.accountId, provenance: input.provenance, sourceUrls: input.sourceUrls });
-      if (content.provenance === 'compiled' && !/整理|备考|题单|模拟|练习/u.test(`${content.title}\n${content.body}`)) throw new HttpError(400, 'ARTICLE_DISCLOSURE_REQUIRED', '组合题目请明确标注整理版或备考题单');
       const now = this.timestamp();
       if (input.id) {
         const entry = await this.get(input.id); if (!entry) throw new HttpError(404, 'ARTICLE_NOT_FOUND', '文章记录不存在');

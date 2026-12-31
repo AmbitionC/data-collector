@@ -123,10 +123,10 @@ describe('Nowcoder article DOM adapter', () => {
     editor(); document.querySelector('input')!.value = publish.title; draft(publish.body.split('\n'));
     expect(await run(publish)).toMatchObject({ kind: 'article-clicked' }); expect(document.execCommand).not.toHaveBeenCalled();
   });
-  it('requires a compilation disclosure before writing a compiled article', async () => {
-    editor(); const click = vi.fn(); document.querySelector('button')!.addEventListener('click', click);
-    expect(await run({ ...publish, title: '我的字节一面', body: '这里是第一轮面试问题，agent-journey.cn' })).toMatchObject({ kind: 'attention', code: 'COMPILATION_DISCLOSURE_REQUIRED', submission: 'not_attempted' });
-    expect(document.querySelector('input')!.value).toBe(''); expect(click).not.toHaveBeenCalled();
+  it('accepts a bare-modules compiled article without forced opening boilerplate', async () => {
+    editor(); slate(); const click = vi.fn(); document.querySelector('button')!.addEventListener('click', click);
+    expect(await run({ ...publish, title: '字节跳动后端开发一面', body: '一、项目深挖\n1. RAG分块怎么定？' })).toMatchObject({ kind: 'article-clicked' });
+    expect(click).toHaveBeenCalledTimes(1);
   });
   it('does not accept a partial body echo or a disabled submit button', async () => {
     editor(); const button = document.querySelector('button')!;

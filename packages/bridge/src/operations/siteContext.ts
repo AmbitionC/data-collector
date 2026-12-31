@@ -8,7 +8,7 @@ import { join } from 'node:path';
 const API = 'https://fe-journey-main-ktantdfjcs.cn-hangzhou.fcapp.run/article/navList';
 const CONTENT = 'https://font-end-journey-resources.oss-cn-hangzhou.aliyuncs.com';
 const ROADMAP_KEY = 'agent-learning-roadmap', INTERVIEW_KEY = 'agent-resume-interview';
-const INTERVIEW_INTENT = /面试|简历|秋招|春招|实习|复习|八股|面经/iu;
+const INTERVIEW_INTENT = /面试|简历|秋招|春招|校招|求职|找工作|实习|复习|八股|面经|offer|项目|后端|前端|算法|agent|大模型|rag/iu;
 const ROUTE_INTENT = /路线|怎么学|入门|转行|转方向|转\s*(ai|agent|大模型)|学什么|从零/iu;
 // Terms nearly every interview mentions (Agent, 项目) say nothing and are left out.
 export const STAT_TERMS = ['RAG', 'MCP', 'Function Calling', '工具调用', 'LangGraph', 'Memory', '记忆', '幂等', '超时', '重试', '评测', 'Prompt', '微调',

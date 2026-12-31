@@ -162,7 +162,9 @@ export async function runNowcoderArticlePage(action: ArticlePageAction): Promise
       if (body.length > 24_000 || [...title].length > 50) return attention('ARTICLE_CONTENT_LIMIT', '正文超出有界核验范围，未以截断内容确认回执');
       if ([...bodies[0]!.querySelectorAll('.vue-ellipsis-js-suffix,[aria-expanded="false"],[aria-busy="true"],.loading')].some(node => visible(node)
         && (node.getAttribute('aria-busy') === 'true' || node.classList.contains('loading') || /展开|查看全文/u.test(text(node))))) return attention('ARTICLE_INCOMPLETE', '正文仍被折叠或加载中，未将摘要当作完整回执');
-      if (normalized(title) !== normalized(action.title) || normalized(body) !== normalized(action.body)) return attention('ARTICLE_CONTENT_MISMATCH', '文章完整标题或正文与草稿不符，未确认发布结果');
+      const stripTrailingTags = (value: string) => value.replace(/(?:\s+#[^#\s]{1,24}#)+$/u, '').trim();
+      const normBody = normalized(body), normExpected = normalized(action.body);
+      if (normalized(title) !== normalized(action.title) || (normBody !== normExpected && stripTrailingTags(normBody) !== stripTrailingTags(normExpected))) return attention('ARTICLE_CONTENT_MISMATCH', '文章完整标题或正文与草稿不符，未确认发布结果');
       const boundary = guard(); if (boundary) return boundary;
       if (canonical(location.href) !== expectedUrl || fields().authorIds[0] !== action.expectedAccountId) return attention('SOURCE_MISMATCH', '确认回执前页面或作者发生变化');
       const observedAt = new Date().toISOString(); diagnostics.receiptObservedAt = observedAt;
@@ -173,7 +175,6 @@ export async function runNowcoderArticlePage(action: ArticlePageAction): Promise
 
     const editorUrl = 'https://www.nowcoder.com/creation/write/article';
     if (canonical(location.href) !== editorUrl) return attention('SOURCE_MISMATCH', '当前页不是牛客文章编辑器，未写入或发送');
-    if (action.provenance === 'compiled' && !/整理|备考|题单|模拟|练习/u.test(`${action.title}\n${action.body}`)) return attention('COMPILATION_DISCLOSURE_REQUIRED', '整理内容需明确标注整理版或备考题单，未写入或发送');
     // The editor hides its site account dropdown. Its scoped rendered account
     // corroborates the runner's freshly loaded owner-profile proof; public
     // article author links must never be used here as login evidence.

@@ -133,8 +133,9 @@ describe('need-gated lead experiment', () => {
   it('accepts a disclosed, self-contained lead and rejects the warned tail pattern', () => {
     expect(lead.length).toBeGreaterThanOrEqual(LEAD_POLICY.minLength);
     expect(leadRejection(lead, ask, [])).toBeUndefined();
+    expect(leadRejection('RRF算分和锁这块我整理的agent-journey.cn里有拆解', ask, [])).toBeUndefined();
     expect(leadRejection('我整理 agent-journey', ask, [])).toBe('lead-length');
-    expect(leadRejection(lead.repeat(2).replace('agent-journey.cn', '那边'), ask, [])).toBe('lead-length');
+    expect(leadRejection(lead.repeat(3).replace('agent-journey.cn', '那边'), ask, [])).toBe('lead-length');
     expect(leadRejection(`${lead.replace('agent-journey.cn', '那边')}，详见 agent-journey.cn`, ask, [])).toBe('lead-domain-at-tail');
     expect(leadRejection(lead.replace('我整理的', '别人的'), ask, [])).toBe('lead-no-disclosure');
     expect(leadRejection(lead.replace('我整理的', '我在写的'), ask, [])).toBeUndefined();

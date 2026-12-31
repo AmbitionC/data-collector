@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { articleRejection, articleTick, dataRejection, currentSlot, extractQuestions, initialArticleState, isSoeDay, nextForm, pickSoeQuestions, pickSources, remember, repetition, soeModuleLines, soeRejection, type ArticleDeps, type GeneratedArticle, type Leaf, type SoePaper, type SoeQuestion } from '../../packages/bridge/src/articles/autopilot.js';
+import { articleRejection, articleTick, dataRejection, currentSlot, extractQuestions, initialArticleState, isSoeDay, nextForm, nextInterviewStyle, pickSoeQuestions, pickSources, remember, repetition, soeModuleLines, soeRejection, topicRoundupRejection, type ArticleDeps, type GeneratedArticle, type Leaf, type SoePaper, type SoeQuestion } from '../../packages/bridge/src/articles/autopilot.js';
 
 const AM = Date.parse('2026-11-07T02:40:00.000Z'); // 10:40 Shanghai
 const body = `今晚拿这场的题自己模拟练习一遍，下面是我挑的几题。\n\n1. 队列不一致怎么定位？\n\n${'先画时间线，再看消息和状态。'.repeat(30)}`;
@@ -105,7 +105,8 @@ describe('article autopilot', () => {
     expect(pickSources([leaf, { ...leaf, company: 'Meituan', url: 'm' }], [], 'Bytedance')[0]?.company).toBe('Meituan');
     expect(articleRejection(article, 'Tencent')).toBeUndefined();
     expect(articleRejection({ ...article, title: '腾讯 二面｜整理版' }, 'Tencent')).toBe('title');
-    expect(articleRejection({ ...article, body: body.replace('今晚拿这场的题自己模拟练习一遍', '这场面试题如下') }, 'Tencent')).toBe('missing-practice-context');
+    // Zero-opener bare-modules style is valid without forced "整理/备考/模拟/练习" opening words.
+    expect(articleRejection({ ...article, body: `一、项目深挖\n\n1. 队列不一致怎么定位？\n\n${'2. 异步消费怎么保证幂等和重试上限？\n\n'.repeat(12)}#面经# #腾讯#` }, 'Tencent')).toBeUndefined();
     expect(articleRejection({ ...article, body: body.replace('下面是', '今天热榜上看到，下面是') }, 'Tencent')).toBe('mentions-hot-list');
     expect(articleRejection({ ...article, body: `${body}\n\n这里我卡了` }, 'Tencent')).toBe('stock-phrase');
     expect(articleRejection({ ...article, body: `${body}\n\n面试官问我这题` }, 'Tencent')).toBe('invented-experience');
@@ -147,21 +148,30 @@ describe('anti-template (2026-12-09 owner: posts all looked the same)', () => {
     remember(state, 'interview', post('字节飞书AI应用工程师一面', '字节飞书AI应用工程师一面的题我练了一遍\n\n1. 题\n\n结尾甲'));
     expect(repetition(post('字节飞书AI应用工程师一面', '字节飞书AI应用工程师一面跨度很大\n\n1. 题\n\n结尾乙'), state.recent!)).toBeUndefined();
   });
-  it('bans the fixed site sentence and identity line, enforces mid-body honest domain mention, and alternates the morning link', async () => {
+  it('bans the fixed site sentence and identity line, keeps simple honest domain rules, and alternates the morning link', async () => {
     expect(articleRejection({ ...article, body: `${body}\n\n这场面试的完整题目和解析在我自己维护的 agent-journey.cn` }, 'Tencent')).toBe('stock-phrase');
     expect(articleRejection({ ...article, body: `${body}\n\n我在 agent-journey.cn 把这题拆了` }, 'Tencent', { domain: false })).toBe('domain-present');
-    expect(articleRejection({ ...article, body: `我维护的agent-journey.cn整理了这场的练习题。\n\n${body}` }, 'Tencent', { domain: true })).toBe('domain-in-opening');
     expect(articleRejection({ ...article, body: `${body}\n\n这道题在agent-journey.cn上有拆解。` }, 'Tencent', { domain: true })).toBe('brand-disclosure');
     expect(articleRejection({ ...article, body: `${body}\n\n这道题的拆解我也整理在自己维护的agent-journey.cn里了，可以去看看。` }, 'Tencent', { domain: true })).toBe('brand-solicitation');
     expect(articleRejection({ ...article, body: `${body}\n\n这道题的拆解我也整理在自己维护的agent-journey.cn里了。` }, 'Tencent', { domain: true })).toBeUndefined();
+    // Simple generalized rule allows honest disclosure in any position (including opening source attribution).
+    expect(articleRejection({ ...article, body: `顺手把这场归档到自己维护的agent-journey.cn了。\n\n${body}` }, 'Tencent', { domain: true })).toBeUndefined();
     const prompts: string[] = [], { deps } = harness(); deps.promotionAllowed = true; deps.generate = async prompt => { prompts.push(prompt); return { value: { ...article, body: `${body}\n\n这道题的拆解我也整理在自己维护的agent-journey.cn里了。` } }; };
     const state = initialArticleState(); remember(state, 'interview', { ...article, body: `${body}\n\n这道题的拆解我也整理在自己维护的agent-journey.cn里了。` });
     expect((await run(state, deps)).outcome).toBe('no_article');
     expect(prompts[0]).toContain('这一篇不提任何网站');
     expect(prompts[1]).toContain('<style_guide>');
   });
-  it('rotates evening forms and needs real questions for the substance forms', () => {
-    expect([nextForm(undefined), nextForm('list'), nextForm('view'), nextForm('ask')]).toEqual(['list', 'view', 'ask', 'list']);
+  it('rotates morning interview styles and tilts evening forms toward ask without hashtag closing collisions', () => {
+    expect([nextInterviewStyle(undefined), nextInterviewStyle('bare-modules'), nextInterviewStyle('hook-feel-full'), nextInterviewStyle('topic-roundup')])
+      .toEqual(['bare-modules', 'hook-feel-full', 'topic-roundup', 'bare-modules']);
+    expect([nextForm([]), nextForm(['ask']), nextForm(['ask', 'list']), nextForm(['ask', 'list', 'ask']), nextForm(['ask', 'list', 'ask', 'view'])])
+      .toEqual(['ask', 'list', 'ask', 'view', 'ask']);
+    const state = initialArticleState();
+    remember(state, 'interview', post('字节一面', '第一段甲\n\n中间内容不同\n\n结尾甲不一样\n\n#面经# #Agent面经# #后端面试#'));
+    expect(repetition(post('腾讯一面', '第一段乙\n\n另一场题目\n\n结尾乙也不一样\n\n#面经# #Agent面经# #后端面试#'), state.recent!)).toBeUndefined();
+    const roundupBody = `翻了自己维护的agent-journey.cn近期几场大厂一面，问到RAG和重试的追问很集中。\n\n${Array.from({ length: 8 }, (_, i) => `${i + 1}. 字节一面：关于上下文压缩和工具超时兜底第${i + 1}问怎么处理？这里重点分清重试边界。`).join('\n\n')}\n\n#面经# #Agent面经#`;
+    expect(topicRoundupRejection(post('最近几场大厂Agent一面都在追问这几道', roundupBody), { domain: true })).toBeUndefined();
     const bundle = { lines: [], numbers: new Set<string>() };
     expect(dataRejection(post('最近 Agent 面经里追问最狠的几道', `开头一句\n\n1. 题一\n\n2. 题二\n\n${'说明。'.repeat(200)}`), bundle, { form: 'list' })).toBe('layout');
     expect(dataRejection(post('大家怎么选', `我维护面经站，看了不少真实面经。\n\n${'选项。'.repeat(40)}`), bundle, { form: 'ask' })).toBe('stock-phrase');
@@ -181,7 +191,7 @@ describe('seeding recent posts', () => {
     await writeFile(join(dir, 'article-b.json'), JSON.stringify({ status: 'draft', createdAt: '2026-12-08T11:00:00Z', title: 'x', body: 'y', provenance: 'personal' }));
     const state = initialArticleState(); await seedRecent(state, dir);
     expect(state.recent?.map(p => [p.kind, p.title])).toEqual([['data', '找实习还要不要挑方向']]);
-    expect(nextForm(state.dataForms?.at(-1))).toBe('list');
+    expect(nextForm(state.dataForms)).toBe('list');
   });
 });
 

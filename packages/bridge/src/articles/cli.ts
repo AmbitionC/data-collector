@@ -3,19 +3,25 @@ import { isAbsolute } from 'node:path';
 import { z } from 'zod';
 import { loadConfig } from '../config.js';
 import { ARTICLE_POLICY, recordWatchdog, runArticleAutopilot } from './autopilot.js';
+import { auditPruneCandidates } from './prune.js';
 import { articleIdSchema, articleImportSchema, articlePublishSchema, browserFamilySchema, nowcoderAccountIdSchema } from '@data-collector/shared';
 
 interface Io { stdout(value: string): void; stderr(value: string): void }
 const keySchema = z.string().regex(/^[a-zA-Z0-9_-]{12,100}$/u);
 export async function runArticlesCli(args: string[], credentials: { baseUrl: string; token: string }, io: Io): Promise<number> {
-  const action = args[2], values = new Map<string, string>(); let send = false;
+  const action = args[2], values = new Map<string, string>(); let send = false, markGone = false;
   const options: Record<string, string[]> = { list: [], runtime: [], limits: [], draft: ['--file'], preview: ['--id'],
-    account: ['--browser', '--account'], publish: ['--id', '--revision', '--key', '--browser', '--account'], verify: ['--id', '--key'], autopilot: [] };
-  if (!action || !options[action]) throw new Error('用法：nowcoder articles <list|runtime|limits|draft|account|preview|publish|verify|autopilot>');
+    account: ['--browser', '--account'], publish: ['--id', '--revision', '--key', '--browser', '--account'], verify: ['--id', '--key'], autopilot: [],
+    prune: [] };
+  const optionalFlags: Record<string, string[]> = {
+    prune: ['--min-age-days', '--max-views', '--max-likes', '--max-comments', '--limit'],
+  };
+  if (!action || !options[action]) throw new Error('用法：nowcoder articles <list|runtime|limits|draft|account|preview|publish|verify|autopilot|prune>');
   for (let i = 3; i < args.length; i++) {
     const flag = args[i]!;
     if (flag === '--send' && (action === 'publish' || action === 'autopilot') && !send) { send = true; continue; }
-    if (![...options[action]!, '--port', '--config', '--library'].includes(flag) || values.has(flag) || !args[i + 1] || args[i + 1]!.startsWith('--')) throw new Error('牛客文章命令参数无效');
+    if (flag === '--mark-gone' && action === 'prune' && !markGone) { markGone = true; continue; }
+    if (![...options[action]!, ...(optionalFlags[action] ?? []), '--port', '--config', '--library'].includes(flag) || values.has(flag) || !args[i + 1] || args[i + 1]!.startsWith('--')) throw new Error('牛客文章命令参数无效');
     values.set(flag, args[++i]!);
   }
   // Complete syntactic admission before the first HTTP request.
@@ -35,7 +41,20 @@ export async function runArticlesCli(args: string[], credentials: { baseUrl: str
     return result;
   };
   let result: any;
-  if (action === 'autopilot') {
+  if (action === 'prune') {
+    const configDir = loadConfig(values.has('--config') ? { configDir: values.get('--config')! } : {}).configDir;
+    const parseNonNeg = (flag: string) => values.has(flag) ? z.number().int().nonnegative().parse(Number(values.get(flag))) : undefined;
+    const minAgeDays = parseNonNeg('--min-age-days'), maxViews = parseNonNeg('--max-views'), maxLikes = parseNonNeg('--max-likes'), maxComments = parseNonNeg('--max-comments'), limit = parseNonNeg('--limit');
+    result = await auditPruneCandidates({
+      configDir,
+      ...(minAgeDays !== undefined ? { minAgeDays } : {}),
+      ...(maxViews !== undefined ? { maxViews } : {}),
+      ...(maxLikes !== undefined ? { maxLikes } : {}),
+      ...(maxComments !== undefined ? { maxComments } : {}),
+      ...(limit !== undefined ? { limit } : {}),
+      markGone,
+    });
+  } else if (action === 'autopilot') {
     // Without --send this imports and previews one draft; it never reaches the publish endpoint.
     const configDir = loadConfig(values.has('--config') ? { configDir: values.get('--config')! } : {}).configDir;
     const watchdog = setTimeout(() => { io.stdout(`${JSON.stringify({ outcome: 'technical_failure', detail: 'watchdog' })}\n`); void recordWatchdog(configDir, send).finally(() => process.exit(3)); }, ARTICLE_POLICY.watchdogMs); watchdog.unref();

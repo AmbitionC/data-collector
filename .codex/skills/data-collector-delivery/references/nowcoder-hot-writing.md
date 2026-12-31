@@ -1,4 +1,6 @@
-# 牛客热榜怎么写（2026-11-11 用户：照热榜写，别写成广告）
+# 牛客热榜怎么写（2026-11-11 用户：照热榜写，别写成广告；2026-12-31 升级多风格共用库）
+
+> **2026-12-31 同步入口**：面经与求职运营帖的**多风格轮换库**和**持续刷新的热帖技巧库**已统一沉淀至跨平台共用 Skill [interview-ops-writing](../../interview-ops-writing/SKILL.md)（[style-library.md](../../interview-ops-writing/references/style-library.md) / [hot-post-learnings.md](../../interview-ops-writing/references/hot-post-learnings.md)），牛客与小红书同步读取，后续每次收集热帖也统一更新到该共享库。
 
 依据：当天全站热榜前 10 帖全文，以及其中 5 帖下的 50 条评论。用户看了我们的样稿和一条带链接评论后直接否定：读起来像公众号文章和推广。
 

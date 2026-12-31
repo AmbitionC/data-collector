@@ -52,15 +52,18 @@ export class NowcoderOperationsStore {
     let files: string[];
     try { files = (await readdir(this.root)).filter(name => name.endsWith('.json')); }
     catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error; }
-    if (files.length > 2000) throw new HttpError(409, 'OPERATIONS_LIMIT', '运营记录超过2000条，请先整理本机记录');
+    if (files.length > 10_000) throw new HttpError(409, 'OPERATIONS_LIMIT', '运营记录超过10000条，请先整理本机记录');
     const entries: NowcoderOperationSummary[] = [];
-    for (const file of files) {
-      const id = file.slice(0, -5);
-      if (!operationIdSchema.safeParse(id).success) throw new HttpError(409, 'OPERATIONS_CORRUPT', '运营记录文件名损坏，请核对本机目录');
-      const entry = await this.get(id);
-      if (!entry) throw new HttpError(409, 'OPERATIONS_CORRUPT', '运营记录读取时发生变化，请重试');
-      const { body, conversation, ...summary } = entry; void body; void conversation;
-      entries.push(summary);
+    for (let i = 0; i < files.length; i += 32) {
+      const batch = await Promise.all(files.slice(i, i + 32).map(async file => {
+        const id = file.slice(0, -5);
+        if (!operationIdSchema.safeParse(id).success) throw new HttpError(409, 'OPERATIONS_CORRUPT', '运营记录文件名损坏，请核对本机目录');
+        const entry = await this.get(id);
+        if (!entry) throw new HttpError(409, 'OPERATIONS_CORRUPT', '运营记录读取时发生变化，请重试');
+        const { body, conversation, ...summary } = entry; void body; void conversation;
+        return summary;
+      }));
+      entries.push(...batch);
     }
     return entries.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
   }

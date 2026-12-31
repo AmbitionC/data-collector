@@ -57,7 +57,7 @@ export async function runOperationsCli(args: string[], credentials: OperationsCr
     const watchdog = setTimeout(() => process.exit(3), 10 * 60_000); watchdog.unref();
     const summary = (raw: unknown) => raw as RunSummary;
     result = await runAutopilot({ configDir: loadConfig(values.has('--config') ? { configDir: values.get('--config')! } : {}).configDir, live: send, deps: {
-      recovery: async attempt => recoveryAdviceSchema.parse(await request(`/recovery?attempt=${attempt}`, 'GET', undefined, 5000)) as Recovery,
+      recovery: async attempt => recoveryAdviceSchema.parse(await request(`/recovery?attempt=${attempt}`, 'GET', undefined, 25_000)) as Recovery,
       probeVerification: async id => {
         try { await request('/publishing/resume', 'POST', nowcoderVerificationResumeSchema.parse({ id, verificationCompleted: true }), 180_000); }
         catch (error) { if (error instanceof OperationsRequestError) return 'still_required'; throw error; }
@@ -72,7 +72,7 @@ export async function runOperationsCli(args: string[], credentials: OperationsCr
   } else if (action === 'recovery') {
     const attempt = recoveryAttemptSchema.parse(values.get('--attempt'));
     try {
-      const raw = await request(`/recovery?attempt=${attempt}`, 'GET', undefined, 5000);
+      const raw = await request(`/recovery?attempt=${attempt}`, 'GET', undefined, 25_000);
       const parsed = recoveryAdviceSchema.safeParse(raw);
       result = parsed.success ? parsed.data : getRecoveryFailureAdvice({ now: Date.now(), attempt, code: 'RECOVERY_RESPONSE_INVALID', message: '本机恢复状态无法核验，稍后只读重查', requiresUser: false });
     } catch (error) {
