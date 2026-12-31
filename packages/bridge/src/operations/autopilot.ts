@@ -99,6 +99,8 @@ export interface AutopilotDeps {
   attempts(opportunityId: string): Promise<Attempt[]>;
   readPacket(path: string): Promise<Record<string, unknown>>;
   ownPostUrls(): Promise<Set<string>>;
+  /** Source IDs already replied/skipped or with active attempts in local operations store (e.g., from legacy review queue). */
+  handledSourceIds?(): Promise<Set<string>>;
   /** Site-wide hot list (2026-11-10 user: comment on hot posts first for exposure). */
   hotList?(): Promise<Candidate[]>;
   leadMode(): Promise<LeadMode>;
@@ -339,7 +341,17 @@ export async function tick(state: AutopilotState, deps: AutopilotDeps, options: 
     // wait: the user saw many freshly commented posts later turn author-only, and a post on the hot list has
     // already survived that stage.
     const settled = (c: Candidate) => !!c.hot || !c.publishedAt || deps.now() - Date.parse(c.publishedAt) >= COMMENT_POLICY.minPostAgeMs;
-    const retryable = (id: string) => { const why = state.excluded[id]; return !why || !/^(sent-|inflight-|legacy-|hot-)/u.test(why); };
+    const handled = deps.handledSourceIds ? await deps.handledSourceIds().catch(() => new Set<string>()) : new Set<string>();
+    const retryable = (id: string) => { if (handled.has(id)) return false; const why = state.excluded[id]; return !why || !/^(sent-|inflight-|legacy-|hot-)/u.test(why); };
+    if (handled.size) {
+      const before = state.candidates.length;
+      state.candidates = state.candidates.filter(c => {
+        if (!handled.has(c.sourceId)) return true;
+        state.excluded[c.sourceId] = 'sent-existing';
+        return false;
+      });
+      if (state.candidates.length !== before) await saveState(state);
+    }
     if (deps.hotList) {
       const hot = await deps.hotList().catch(() => [] as Candidate[]), known = new Set(state.candidates.map(c => c.sourceId));
       // 2026-11-13 user: every hot-list post should carry one of our comments. A hot post skipped earlier for
@@ -356,7 +368,7 @@ export async function tick(state: AutopilotState, deps: AutopilotDeps, options: 
       const run = await waitRun(await deps.startWorkflow({ schemaVersion: 1, key: `${mode}-search-${stamp}-${deps.now()}`, kind: 'search', queries, limitPerQuery: 8 }, false), COMMENT_POLICY.searchWaitMs);
       if (run.status !== 'completed') throw new TechnicalFailure(run.message ?? '搜索失败');
       const found = ((await deps.readPacket(run.resultPath)).candidates ?? []) as Candidate[], known = new Set(state.candidates.map(c => c.sourceId));
-      state.candidates = [...state.candidates, ...found.filter(c => !known.has(c.sourceId))].filter(c => (c.hot ? retryable(c.sourceId) : !state.excluded[c.sourceId]) && !own.has(c.url)
+      state.candidates = [...state.candidates, ...found.filter(c => !known.has(c.sourceId))].filter(c => !handled.has(c.sourceId) && (c.hot ? retryable(c.sourceId) : !state.excluded[c.sourceId]) && !own.has(c.url)
         && (!c.publishedAt || deps.now() - Date.parse(c.publishedAt) <= COMMENT_POLICY.maxCandidateAgeMs) && settled(c))
         // Help-seeking posts first, so the lead half of the mix has posts to answer; then newest.
         .sort((a, b) => (b.hot ?? 0) - (a.hot ?? 0) || Number(isHelpTitle(b.title)) - Number(isHelpTitle(a.title)) || (b.publishedAt ?? '').localeCompare(a.publishedAt ?? ''))
@@ -469,9 +481,26 @@ export async function readPromotionAllowed(configDir: string): Promise<boolean> 
   try { return (JSON.parse(raw) as { promotionAllowed?: unknown }).promotionAllowed === true; } catch { return false; }
 }
 
+export async function handledOperationSources(configDir: string): Promise<Set<string>> {
+  const root = join(configDir, 'nowcoder-operations'), done = new Set<string>();
+  const names = (await readdir(root).catch(() => [] as string[])).filter(name => name.endsWith('.json'));
+  for (let i = 0; i < names.length; i += 32) {
+    await Promise.all(names.slice(i, i + 32).map(async name => {
+      const entry = await readFile(join(root, name), 'utf8').then(raw => JSON.parse(raw) as {
+        sourceId?: string; status?: string; publicationAttempts?: Array<{ state?: string }>;
+      }, () => undefined);
+      if (!entry?.sourceId) return;
+      if (entry.status === 'replied' || entry.status === 'skipped' || entry.publicationAttempts?.some(a => a.state && a.state !== 'rejected')) {
+        done.add(entry.sourceId);
+      }
+    }));
+  }
+  return done;
+}
+
 export async function runAutopilot(input: { configDir: string; live: boolean; deps: Omit<AutopilotDeps, 'ownPostUrls' | 'draft' | 'notify' | 'now' | 'sleep' | 'readPacket' | 'leadMode'> & Partial<AutopilotDeps> }): Promise<TickResult> {
   const promotionAllowed = await readPromotionAllowed(input.configDir);
-  const deps: AutopilotDeps = { ownPostUrls: () => ownArticleUrls(input.configDir), hotList: fetchHotList, leadMode: () => readLeadMode(input.configDir), promotionAllowed, postHold: now => readPostHold(input.configDir, now), leadSince: () => readCommentRoute(input.configDir)?.since, siteContext: packet => siteContext(join(input.configDir, 'nowcoder-autopilot'), `${packet.currentPost.title}\n${packet.currentPost.body}`), draft: prompt => codexDraft(prompt), review: prompt => codexReview(prompt), notify: notifyUser(input.configDir), now: Date.now,
+  const deps: AutopilotDeps = { ownPostUrls: () => ownArticleUrls(input.configDir), handledSourceIds: () => handledOperationSources(input.configDir), hotList: fetchHotList, leadMode: () => readLeadMode(input.configDir), promotionAllowed, postHold: now => readPostHold(input.configDir, now), leadSince: () => readCommentRoute(input.configDir)?.since, siteContext: packet => siteContext(join(input.configDir, 'nowcoder-autopilot'), `${packet.currentPost.title}\n${packet.currentPost.body}`), draft: prompt => codexDraft(prompt), review: prompt => codexReview(prompt), notify: notifyUser(input.configDir), now: Date.now,
     sleep: ms => new Promise(resolve => setTimeout(resolve, ms)), readPacket: async file => JSON.parse(await readFile(file, 'utf8')) as Record<string, unknown>, ...input.deps };
   return runJob<AutopilotState, TickResult>({ configDir: input.configDir, name: input.live ? 'comments' : 'comments.dry-run', now: deps.now, initial: async () => initialState(),
     tick: (state, save) => tick(state, deps, { live: input.live, saveState: save }), ...(input.live ? { watch: deps.notify } : {}) });

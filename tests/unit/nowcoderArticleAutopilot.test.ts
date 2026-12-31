@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { articleRejection, articleTick, dataRejection, currentSlot, extractQuestions, formatArticleBody, initialArticleState, isSoeDay, nextForm, nextInterviewStyle, pickSoeQuestions, pickSources, remember, repetition, soeModuleLines, soeRejection, topicRoundupRejection, type ArticleDeps, type GeneratedArticle, type Leaf, type SoePaper, type SoeQuestion } from '../../packages/bridge/src/articles/autopilot.js';
+import { articleRejection, articleTick, dataRejection, currentSlot, extractQuestions, formatArticleBody, initialArticleState, isSoeDay, nextForm, nextInterviewStyle, pickSoeQuestions, pickSources, remember, repetition, soeModuleLines, soeRejection, styleGuide, topicRoundupRejection, type ArticleDeps, type GeneratedArticle, type Leaf, type SoePaper, type SoeQuestion } from '../../packages/bridge/src/articles/autopilot.js';
 
 const AM = Date.parse('2026-11-07T02:40:00.000Z'); // 10:40 Shanghai
 const body = `今晚拿这场的题自己模拟练习一遍，下面是我挑的几题。\n\n1. 队列不一致怎么定位？\n\n${'先画时间线，再看消息和状态。'.repeat(30)}`;
@@ -300,5 +300,18 @@ describe('央国企 posts (2026-12-14 owner: reach the 国央企 audience alread
     expect(fallback.outcome).toBe('published'); expect(fallback.kind).toBeUndefined();
     const other = harness(); other.deps.now = () => TUE_AM + 86_400_000; const papers = vi.fn(async () => [paper]); other.deps.soe = { papers, questions: async () => bank };
     await run(initialArticleState(), other.deps); expect(papers).not.toHaveBeenCalled();
+  });
+  it('loads the canonical interview-ops-writing skill without stale November templates and rejects legacy source-date disclosures', async () => {
+    const guide = await styleGuide();
+    expect(guide).toContain('interview-ops-writing');
+    expect(guide).toContain('零开场');
+    expect(guide).not.toContain('保持“模拟备考”语境清楚');
+    expect(guide).not.toContain('短提问三天最多一次');
+    expect(articleRejection({
+      decision: 'write',
+      title: '快手电商 大模型数据应用开发实习一面',
+      body: `原帖发布于 2026 年 4 月 8 日，以下为原记录的 14 组问题。\n\n1. Netty 多路复用？\n\n${'补充一些具体场景与追问细节。'.repeat(20)}`,
+      notes: '',
+    }, 'Kuaishou')).toBe('invented-experience');
   });
 });

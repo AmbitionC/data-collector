@@ -307,3 +307,17 @@ it('legacy live mode cannot authorize an automated brand comment when policy app
   const sent = (h.started.find(s => s.send)!.request.items as Array<{ draft: { drafts: { primary: string } } }>)[0]!.draft.drafts.primary;
   expect(sent).toBe(good.primary);
 });
+
+it('purges already-handled local operations from hot/queued candidates before preparing or drafting', async () => {
+  const state = initialState();
+  state.candidates = [
+    { sourceId: 'already-replied-1', url: 'https://www.nowcoder.com/discuss/111', title: '已回帖', hot: 900 },
+  ];
+  const h = harness({
+    handledSourceIds: async () => new Set(['already-replied-1']),
+    hotList: async () => [{ sourceId: 'already-replied-1', url: 'https://www.nowcoder.com/discuss/111', title: '已回帖', hot: 900 }],
+  });
+  await run(state, h.deps);
+  expect(state.excluded['already-replied-1']).toBe('sent-existing');
+  expect(h.started.filter(s => s.request.kind === 'prepare' && (s.request.candidates as Array<{ sourceId: string }>).some(c => c.sourceId === 'already-replied-1'))).toHaveLength(0);
+});
