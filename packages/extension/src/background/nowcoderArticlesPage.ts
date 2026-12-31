@@ -183,11 +183,14 @@ export async function runNowcoderArticlePage(action: ArticlePageAction): Promise
         return [...new Set(authors.map(link => canonical(link.getAttribute('href')!)?.match(/^https:\/\/www\.nowcoder\.com\/users\/(\d+)$/u)?.[1]).filter((id): id is string => Boolean(id)))];
       };
       const findTrigger = () => {
+        const scoped = nodes('.content-bottom-action .el-dropdown .content-action-item,.content-bottom-action .content-action-item.el-dropdown-selfdefine')
+          .filter(node => !text(node));
+        if (scoped.length >= 1) return scoped[0];
         const candidates = nodes('.el-dropdown .content-action-item,.content-action-item.el-dropdown-selfdefine,.el-dropdown .el-dropdown-selfdefine')
           .filter(node => !text(node));
-        if (candidates.length === 1) return candidates[0];
         const preferred = candidates.filter(node => node.classList.contains('content-action-item'));
-        return preferred.length === 1 ? preferred[0] : undefined;
+        if (preferred.length >= 1) return preferred[0];
+        return candidates.length === 1 ? candidates[0] : undefined;
       };
       const ready = await waitFor(() => (authorIds().length > 0 && Boolean(findTrigger())) || canonical(location.href) !== expectedUrl);
       if (ready) return ready;
