@@ -1,6 +1,6 @@
 import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { codexJson, notifyUser, runJob } from '../autopilot/core.js';
+import { draftJson, notifyUser, runJob } from '../autopilot/core.js';
 import { siteContext, type SiteContext } from './siteContext.js';
 import { NOWCODER_BRAND, hasBrandMention, brandMentionCount, canonicalBrandOnly, brandMentionFrame } from './brandMention.js';
 import { readCommentRoute } from './commentRoute.js';
@@ -440,8 +440,8 @@ export async function tick(state: AutopilotState, deps: AutopilotDeps, options: 
 const DRAFT_SCHEMA = { type: 'object', additionalProperties: false, required: ['decision', 'primary', 'alternative', 'anchorIndex', 'notes', 'lead'],
   properties: { decision: { type: 'string', enum: ['reply', 'skip'] }, primary: { type: 'string' }, alternative: { type: 'string' }, anchorIndex: { type: 'integer' }, notes: { type: 'string' }, lead: { type: 'string' } } };
 
-export const codexDraft = async (prompt: string): Promise<DraftResult> => { const { value, usage } = await codexJson<Draft>(prompt, DRAFT_SCHEMA); return { draft: value, ...(usage ? { usage } : {}) }; };
-export const codexReview = async (prompt: string): Promise<CommentReview> => (await codexJson<CommentReview>(prompt, COMMENT_REVIEW_SCHEMA, { effort: 'low', timeoutMs: 90_000 })).value;
+export const codexDraft = async (prompt: string): Promise<DraftResult> => { const { value, usage } = await draftJson<Draft>(prompt, DRAFT_SCHEMA); return { draft: value, ...(usage ? { usage } : {}) }; };
+export const codexReview = async (prompt: string): Promise<CommentReview> => (await draftJson<CommentReview>(prompt, COMMENT_REVIEW_SCHEMA, { effort: 'low', timeoutMs: 90_000 })).value;
 
 export async function ownArticleUrls(configDir: string): Promise<Set<string>> {
   const root = join(configDir, 'nowcoder-articles'), urls = new Set<string>();
@@ -461,8 +461,16 @@ export async function readLeadMode(configDir: string): Promise<LeadMode> {
   return mode === 'off' || mode === 'shadow' || mode === 'live' ? mode : 'off';
 }
 
+/** Explicit owner approval for brand/lead mentions (`comments.lead.json` → `{"mode":"live","promotionAllowed":true}`); fails closed by default. */
+export async function readPromotionAllowed(configDir: string): Promise<boolean> {
+  const raw = await readFile(join(configDir, 'nowcoder-autopilot', 'comments.lead.json'), 'utf8').catch(() => undefined);
+  if (raw === undefined) return false;
+  try { return (JSON.parse(raw) as { promotionAllowed?: unknown }).promotionAllowed === true; } catch { return false; }
+}
+
 export async function runAutopilot(input: { configDir: string; live: boolean; deps: Omit<AutopilotDeps, 'ownPostUrls' | 'draft' | 'notify' | 'now' | 'sleep' | 'readPacket' | 'leadMode'> & Partial<AutopilotDeps> }): Promise<TickResult> {
-  const deps: AutopilotDeps = { ownPostUrls: () => ownArticleUrls(input.configDir), hotList: fetchHotList, leadMode: () => readLeadMode(input.configDir), postHold: now => readPostHold(input.configDir, now), leadSince: () => readCommentRoute(input.configDir)?.since, siteContext: packet => siteContext(join(input.configDir, 'nowcoder-autopilot'), `${packet.currentPost.title}\n${packet.currentPost.body}`), draft: prompt => codexDraft(prompt), review: prompt => codexReview(prompt), notify: notifyUser(input.configDir), now: Date.now,
+  const promotionAllowed = await readPromotionAllowed(input.configDir);
+  const deps: AutopilotDeps = { ownPostUrls: () => ownArticleUrls(input.configDir), hotList: fetchHotList, leadMode: () => readLeadMode(input.configDir), promotionAllowed, postHold: now => readPostHold(input.configDir, now), leadSince: () => readCommentRoute(input.configDir)?.since, siteContext: packet => siteContext(join(input.configDir, 'nowcoder-autopilot'), `${packet.currentPost.title}\n${packet.currentPost.body}`), draft: prompt => codexDraft(prompt), review: prompt => codexReview(prompt), notify: notifyUser(input.configDir), now: Date.now,
     sleep: ms => new Promise(resolve => setTimeout(resolve, ms)), readPacket: async file => JSON.parse(await readFile(file, 'utf8')) as Record<string, unknown>, ...input.deps };
   return runJob<AutopilotState, TickResult>({ configDir: input.configDir, name: input.live ? 'comments' : 'comments.dry-run', now: deps.now, initial: async () => initialState(),
     tick: (state, save) => tick(state, deps, { live: input.live, saveState: save }), ...(input.live ? { watch: deps.notify } : {}) });

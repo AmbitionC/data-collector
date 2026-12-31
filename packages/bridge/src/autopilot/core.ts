@@ -32,6 +32,17 @@ export async function withLock<T>(path: string, now: number, work: () => Promise
   try { return await work(); } finally { await rm(path, { force: true }); }
 }
 
+/** Parse JSON even if the model wraps it in markdown fences or extra prose. */
+function parseLooseJson<T>(raw: string): T {
+  const cleaned = raw.trim().replace(/^```(?:json)?\s*|\s*```$/giu, '').trim();
+  try { return JSON.parse(cleaned) as T; }
+  catch {
+    const start = cleaned.indexOf('{'), end = cleaned.lastIndexOf('}');
+    if (start >= 0 && end > start) return JSON.parse(cleaned.slice(start, end + 1)) as T;
+    throw new Error(`无法解析模型 JSON：${cleaned.slice(0, 100)}`);
+  }
+}
+
 /** Fresh ephemeral Codex process: no user config, no MCP, no history, read-only sandbox, hard timeout. */
 export async function codexJson<T>(prompt: string, jsonSchema: object, options: { binary?: string; model?: string; effort?: string; timeoutMs?: number } = {}): Promise<{ value: T; usage?: unknown }> {
   const dir = await mkdtemp(join(tmpdir(), 'nowcoder-draft-'));
@@ -52,6 +63,53 @@ export async function codexJson<T>(prompt: string, jsonSchema: object, options: 
     const usage = stdout.split('\n').filter(Boolean).map(line => { try { return JSON.parse(line) as { type?: string; usage?: unknown }; } catch { return {}; } }).find(event => event.type === 'turn.completed')?.usage;
     return { value: JSON.parse(await readFile(output, 'utf8')) as T, ...(usage ? { usage } : {}) };
   } finally { await rm(dir, { recursive: true, force: true }); }
+}
+
+/** Fresh sandboxed Antigravity CLI process with JSON schema enforcement and robust output extraction. */
+export async function agyJson<T>(prompt: string, jsonSchema: object, options: { binary?: string; model: string; timeoutMs?: number }): Promise<{ value: T; usage?: unknown }> {
+  const dir = await mkdtemp(join(tmpdir(), 'nowcoder-agy-'));
+  try {
+    const schema = join(dir, 'schema.json');
+    await writeFile(schema, JSON.stringify(jsonSchema));
+    const timeoutMs = options.timeoutMs ?? 180_000;
+    const fullPrompt = `${prompt}\n\n严格只返回符合 JSON Schema 的单个 JSON 对象，不要输出任何额外解释或 Markdown 代码块。`;
+    const args = ['--sandbox', '--mode', 'plan', '--model', options.model, '--json-schema', schema,
+      '--print-timeout', `${Math.ceil(timeoutMs / 1000)}s`, '--output-format', 'json', '-p', fullPrompt];
+    const stdout = await new Promise<string>((resolve, reject) => {
+      const child = spawn(options.binary ?? process.env.NOWCODER_AUTOPILOT_AGY ?? `${process.env.HOME}/.local/bin/agy`, args, { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] });
+      let text = '', err = '';
+      const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error('agy 起草超时')); }, timeoutMs + 10_000);
+      child.stdout.on('data', chunk => { text += chunk; });
+      child.stderr.on('data', chunk => { err += chunk; });
+      child.on('error', error => { clearTimeout(timer); reject(error); });
+      child.on('close', code => { clearTimeout(timer); if (code === 0) resolve(text); else reject(new Error(`agy 退出 ${code}: ${err.trim().slice(0, 160)}`)); });
+    });
+    const jsonLine = stdout.trim().split('\n').map(l => l.trim()).filter(l => l.startsWith('{')).at(-1);
+    if (!jsonLine) throw new Error('agy 未返回有效 JSON');
+    const envelope = JSON.parse(jsonLine) as { status?: string; response?: string; usage?: { input_tokens?: number; output_tokens?: number } };
+    if (envelope.status !== 'SUCCESS' || typeof envelope.response !== 'string') throw new Error(`agy 状态异常：${envelope.status ?? 'unknown'}`);
+    return { value: parseLooseJson<T>(envelope.response), ...(envelope.usage ? { usage: envelope.usage } : {}) };
+  } finally { await rm(dir, { recursive: true, force: true }); }
+}
+
+/**
+ * Multi-engine JSON drafter with automatic fallback chain.
+ * Spec format: `agy:<model>`, `codex:<model>`, or bare model name (defaults to codex for backward compatibility).
+ * Set NOWCODER_AUTOPILOT_MODEL and optional comma-separated NOWCODER_AUTOPILOT_FALLBACK (e.g. `agy:gemini-4-neon-medium,codex:gpt-6.1-sol`).
+ */
+export async function draftJson<T>(prompt: string, jsonSchema: object, options: { model?: string; fallback?: string; effort?: string; timeoutMs?: number } = {}): Promise<{ value: T; usage?: unknown }> {
+  const primary = (options.model ?? process.env.NOWCODER_AUTOPILOT_MODEL ?? 'gpt-6.1-sol').trim();
+  const fallbacks = (options.fallback ?? process.env.NOWCODER_AUTOPILOT_FALLBACK ?? '').split(',').map(s => s.trim()).filter(Boolean);
+  const specs = [primary, ...fallbacks.filter(s => s !== primary)];
+  let lastError: unknown;
+  for (const spec of specs) {
+    try {
+      if (spec.startsWith('agy:')) return await agyJson<T>(prompt, jsonSchema, { model: spec.slice(4), ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}) });
+      const codexModel = spec.startsWith('codex:') ? spec.slice(6) : spec;
+      return await codexJson<T>(prompt, jsonSchema, { model: codexModel, ...(options.effort !== undefined ? { effort: options.effort } : {}), ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}) });
+    } catch (error) { lastError = error; }
+  }
+  throw lastError instanceof Error ? lastError : new Error('起草失败');
 }
 export const macNotify = (message: string) => new Promise<void>(resolve => {
   const child = spawn('/usr/bin/osascript', ['-e', `display notification ${JSON.stringify(message)} with title "牛客评论运行器"`], { stdio: 'ignore' });
