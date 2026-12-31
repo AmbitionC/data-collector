@@ -4,13 +4,18 @@ import { articlePublishSchema, browserFamilySchema, nowcoderAccountIdSchema, now
   publishingReferenceUrlSchema, NOWCODER_ARTICLE_EDITOR_URL, type ArticleAction, type ArticleResult, type BrowserFamily, verificationBlocks } from '@data-collector/shared';
 import { HttpError } from '../server/http.js';
 import type { NowcoderPublishingControl } from '../operations/publishingControl.js';
+import { defaultFetchDetail } from './prune.js';
 import type { NowcoderArticle, NowcoderArticlesStore } from './store.js';
 
 interface Transport { assertAvailable(browser?: BrowserFamily): void; execute(action: ArticleAction, requestId: string, browser?: BrowserFamily): Promise<ArticleResult> }
+type FetchDetail = (postId: string) => Promise<{ exists: boolean; views: number; likes: number; comments: number }>;
 export class NowcoderArticlesActivity {
   private active = 0;
   private readonly publishing = new Set<string>();
-  constructor(private readonly store: NowcoderArticlesStore, private readonly transport: Transport, private readonly control: NowcoderPublishingControl) {}
+  private readonly fetchDetail: FetchDetail;
+  constructor(private readonly store: NowcoderArticlesStore, private readonly transport: Transport, private readonly control: NowcoderPublishingControl, fetchDetail: FetchDetail = defaultFetchDetail) {
+    this.fetchDetail = fetchDetail;
+  }
   get busy(): boolean { return this.active > 0; }
   isPublishing(id: string): boolean { return this.publishing.has(id); }
   private async assertSiteAccess(accountId?: string): Promise<void> {
@@ -129,5 +134,39 @@ export class NowcoderArticlesActivity {
       await this.control.clearVerification(input.id);
       return { status: await this.control.status(), ...(publication ? { publication } : {}) };
     } finally { this.active--; }
+  }
+  async deleteArticle(id: string, reason = 'prune-low-engagement'): Promise<unknown> {
+    if (this.publishing.has(id)) throw new HttpError(409, 'ARTICLE_BUSY', '文章操作仍在执行，请等待回执');
+    this.active++; this.publishing.add(id);
+    try {
+      const entry = await this.required(id);
+      if (entry.status !== 'published' || !entry.receipt) throw new HttpError(409, 'ARTICLE_NOT_PUBLISHED', '仅已发布文章可执行删除');
+      if (entry.prunedAt) return { id, alreadyPruned: true, deleted: true, entry };
+      const postUrl = entry.receipt.url;
+      const postId = postUrl.match(/\/discuss\/(\d+)$/u)?.[1];
+      await this.assertSiteAccess(entry.accountId);
+      this.transport.assertAvailable(entry.browser);
+      const requestId = randomUUID();
+      const result = await this.transport.execute({ kind: 'article-delete', postUrl, expectedAccountId: entry.accountId }, requestId, entry.browser);
+      if (await this.observe(result, requestId, entry.browser, entry.accountId, id) || result.kind === 'attention') {
+        return { id, deleted: false, attention: result };
+      }
+      if (result.kind !== 'article-deleted' || result.identity.userId !== entry.accountId || result.postUrl !== postUrl) {
+        throw new HttpError(409, 'ARTICLE_RESULT_INVALID', '删除结果与原文章或绑定账号不符，未标记清理');
+      }
+      let remoteGone = !postId;
+      if (postId) {
+        for (let attempt = 0; attempt < 3; attempt++) {
+          const detail = await this.fetchDetail(postId).catch(() => undefined);
+          if (detail && !detail.exists) { remoteGone = true; break; }
+          if (attempt < 2) await new Promise<void>(resolve => setTimeout(resolve, 1000));
+        }
+      }
+      if (!remoteGone) {
+        return { id, deleted: false, attention: { kind: 'attention', code: 'DELETE_REMOTE_STILL_VISIBLE', message: '浏览器已完成删除跳转，但公开详情接口仍可读取该帖，暂未标记已删', submission: 'uncertain' } };
+      }
+      const updated = await this.store.markPruned(id, reason);
+      return { id, deleted: true, postUrl, deletedAt: result.deletedAt, entry: updated };
+    } finally { this.active--; this.publishing.delete(id); }
   }
 }

@@ -1,5 +1,5 @@
-import { readFile, stat } from 'node:fs/promises';
-import { isAbsolute } from 'node:path';
+import { appendFile, mkdir, readFile, stat } from 'node:fs/promises';
+import { isAbsolute, join } from 'node:path';
 import { z } from 'zod';
 import { loadConfig } from '../config.js';
 import { ARTICLE_POLICY, recordWatchdog, runArticleAutopilot } from './autopilot.js';
@@ -9,7 +9,7 @@ import { articleIdSchema, articleImportSchema, articlePublishSchema, browserFami
 interface Io { stdout(value: string): void; stderr(value: string): void }
 const keySchema = z.string().regex(/^[a-zA-Z0-9_-]{12,100}$/u);
 export async function runArticlesCli(args: string[], credentials: { baseUrl: string; token: string }, io: Io): Promise<number> {
-  const action = args[2], values = new Map<string, string>(); let send = false, markGone = false;
+  const action = args[2], values = new Map<string, string>(); let send = false, markGone = false, execute = false;
   const options: Record<string, string[]> = { list: [], runtime: [], limits: [], draft: ['--file'], preview: ['--id'],
     account: ['--browser', '--account'], publish: ['--id', '--revision', '--key', '--browser', '--account'], verify: ['--id', '--key'], autopilot: [],
     prune: [] };
@@ -21,6 +21,7 @@ export async function runArticlesCli(args: string[], credentials: { baseUrl: str
     const flag = args[i]!;
     if (flag === '--send' && (action === 'publish' || action === 'autopilot') && !send) { send = true; continue; }
     if (flag === '--mark-gone' && action === 'prune' && !markGone) { markGone = true; continue; }
+    if (flag === '--execute' && action === 'prune' && !execute) { execute = true; continue; }
     if (![...options[action]!, ...(optionalFlags[action] ?? []), '--port', '--config', '--library'].includes(flag) || values.has(flag) || !args[i + 1] || args[i + 1]!.startsWith('--')) throw new Error('牛客文章命令参数无效');
     values.set(flag, args[++i]!);
   }
@@ -44,16 +45,45 @@ export async function runArticlesCli(args: string[], credentials: { baseUrl: str
   if (action === 'prune') {
     const configDir = loadConfig(values.has('--config') ? { configDir: values.get('--config')! } : {}).configDir;
     const parseNonNeg = (flag: string) => values.has(flag) ? z.number().int().nonnegative().parse(Number(values.get(flag))) : undefined;
-    const minAgeDays = parseNonNeg('--min-age-days'), maxViews = parseNonNeg('--max-views'), maxLikes = parseNonNeg('--max-likes'), maxComments = parseNonNeg('--max-comments'), limit = parseNonNeg('--limit');
-    result = await auditPruneCandidates({
+    const minAgeDays = parseNonNeg('--min-age-days'), maxViews = parseNonNeg('--max-views'), maxLikes = parseNonNeg('--max-likes'), maxComments = parseNonNeg('--max-comments'), rawLimit = parseNonNeg('--limit');
+    const limit = execute ? Math.min(rawLimit ?? 3, 5) : rawLimit;
+    const report = await auditPruneCandidates({
       configDir,
       ...(minAgeDays !== undefined ? { minAgeDays } : {}),
       ...(maxViews !== undefined ? { maxViews } : {}),
       ...(maxLikes !== undefined ? { maxLikes } : {}),
       ...(maxComments !== undefined ? { maxComments } : {}),
       ...(limit !== undefined ? { limit } : {}),
-      markGone,
+      markGone: markGone || execute,
     });
+    if (!execute) {
+      result = report;
+    } else {
+      const executed: Array<{ id: string; url: string; title: string; deleted: boolean; deletedAt?: string; attention?: unknown; error?: string }> = [];
+      let stoppedByAttention = false;
+      for (let i = 0; i < report.candidates.length; i++) {
+        const candidate = report.candidates[i]!;
+        if (i > 0) await new Promise<void>(resolve => setTimeout(resolve, 4000));
+        const reason = `prune:age=${candidate.ageDays}d,views=${candidate.views},likes=${candidate.likes},comments=${candidate.comments}`;
+        try {
+          const response = await request(`/${candidate.id}/delete`, 'POST', { reason });
+          if (response?.attention || !response?.deleted) {
+            executed.push({ id: candidate.id, url: candidate.url, title: candidate.title, deleted: false, ...(response?.attention ? { attention: response.attention } : {}) });
+            stoppedByAttention = true;
+            break;
+          }
+          executed.push({ id: candidate.id, url: candidate.url, title: candidate.title, deleted: true, ...(response.deletedAt ? { deletedAt: response.deletedAt } : {}) });
+        } catch (error) {
+          executed.push({ id: candidate.id, url: candidate.url, title: candidate.title, deleted: false, error: error instanceof Error ? error.message : String(error) });
+          stoppedByAttention = true;
+          break;
+        }
+      }
+      result = { ...report, execute: true, executed, ...(stoppedByAttention ? { attention: executed.at(-1)?.attention ?? { code: 'PRUNE_EXECUTION_STOPPED', message: executed.at(-1)?.error ?? '清理中断' } } : {}) };
+      const logDir = join(configDir, 'nowcoder-autopilot');
+      await mkdir(logDir, { recursive: true, mode: 0o700 });
+      await appendFile(join(logDir, 'articles-prune.log.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), thresholds: report.thresholds, scanned: report.scanned, alreadyGone: report.alreadyGone.length, deleted: executed.filter(x => x.deleted).map(x => ({ id: x.id, url: x.url, title: x.title })), stoppedByAttention })}\n`);
+    }
   } else if (action === 'autopilot') {
     // Without --send this imports and previews one draft; it never reaches the publish endpoint.
     const configDir = loadConfig(values.has('--config') ? { configDir: values.get('--config')! } : {}).configDir;

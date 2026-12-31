@@ -149,4 +149,14 @@ export class NowcoderArticlesStore {
         ...(receipt ? { receipt, status: 'published' } : {}), revision: entry.revision + 1, updatedAt: publication.updatedAt }); return publication;
     });
   }
+  async markPruned(id: string, reason: string): Promise<NowcoderArticle> {
+    return this.serialize(async () => {
+      const entry = await this.get(id);
+      if (!entry) throw new HttpError(404, 'ARTICLE_NOT_FOUND', '文章记录不存在');
+      if (entry.status !== 'published' || !entry.receipt) throw new HttpError(409, 'ARTICLE_NOT_PUBLISHED', '仅已发布文章可标记清理');
+      if (entry.prunedAt) return entry;
+      const now = this.timestamp();
+      return this.save({ ...entry, prunedAt: now, pruneReason: reason.slice(0, 300), updatedAt: now });
+    });
+  }
 }

@@ -29,6 +29,7 @@ export const articleActionSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('account'), expectedAccountId: nowcoderAccountIdSchema.optional() }).strict(),
   z.object({ kind: z.literal('article-publish'), title, body, expectedAccountId: nowcoderAccountIdSchema, provenance }).strict(),
   z.object({ kind: z.literal('article-verify'), title, body, expectedAccountId: nowcoderAccountIdSchema, postUrl: articlePostUrlSchema.optional() }).strict(),
+  z.object({ kind: z.literal('article-delete'), postUrl: articlePostUrlSchema, expectedAccountId: nowcoderAccountIdSchema }).strict(),
 ]);
 export type ArticleAction = z.infer<typeof articleActionSchema>;
 /** Local page preparation is not a remotely dispatchable publishing action. */
@@ -40,6 +41,7 @@ export const articleResultSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('account'), identity: nowcoderAccountIdentitySchema, diagnostics }).strict(),
   z.object({ kind: z.literal('article-published'), receipt: articleReceiptSchema, diagnostics }).strict(),
   z.object({ kind: z.literal('article-verified'), identity: nowcoderAccountIdentitySchema, receipt: articleReceiptSchema.optional(), diagnostics }).strict(),
+  z.object({ kind: z.literal('article-deleted'), postUrl: articlePostUrlSchema, identity: nowcoderAccountIdentitySchema, deletedAt: z.iso.datetime(), diagnostics }).strict(),
   z.object({ kind: z.literal('attention'), code: z.string().min(1).max(100), message: z.string().min(1).max(1000),
     submission: z.enum(['not_attempted', 'uncertain']), tabUrl: z.string().url().max(4096).optional(), diagnostics }).strict(),
 ]);
@@ -48,6 +50,7 @@ export const articlePageResultSchema = z.union([
   articleResultSchema,
   z.object({ kind: z.literal('article-clicked'), diagnostics: nowcoderOperationDiagnosticsSchema }).strict(),
   z.object({ kind: z.literal('article-prepared'), diagnostics: nowcoderOperationDiagnosticsSchema }).strict(),
+  z.object({ kind: z.literal('article-delete-clicked'), postUrl: articlePostUrlSchema, diagnostics: nowcoderOperationDiagnosticsSchema }).strict(),
   z.object({ kind: z.literal('article-candidate'), url: articlePostUrlSchema, identity: nowcoderAccountIdentitySchema, diagnostics }).strict(),
 ]);
 export type ArticlePageResult = z.infer<typeof articlePageResultSchema>;

@@ -172,6 +172,105 @@ export async function runNowcoderArticlePage(action: ArticlePageAction): Promise
       // binds it to a separately proven owned profile for readonly verification.
       return { kind: 'article-published', receipt: { url: expectedUrl, title, body, accountId: action.expectedAccountId, observedAt }, diagnostics };
     }
+    if (action.kind === 'article-delete') {
+      const expectedUrl = detailUrl(action.postUrl);
+      if (!expectedUrl || canonical(location.href) !== expectedUrl) return attention('SOURCE_MISMATCH', '当前详情地址不符，未执行删除');
+      const nodes = (selector: string) => [...document.querySelectorAll(selector)].filter(visible).filter(node => !node.closest('.comment-box,.subcomment-box,.comment-list,aside,nav,header,.nc-header'));
+      const authorIds = () => {
+        const authors = nodes(document.querySelector('.main-user-top')
+          ? '.main-user-top .user-nickname a[href*="/users/"]'
+          : '.feed-detail > .user-nickname a[href*="/users/"],.post-author a[href*="/users/"],.feed-author a[href*="/users/"]') as HTMLAnchorElement[];
+        return [...new Set(authors.map(link => canonical(link.getAttribute('href')!)?.match(/^https:\/\/www\.nowcoder\.com\/users\/(\d+)$/u)?.[1]).filter((id): id is string => Boolean(id)))];
+      };
+      const findTrigger = () => {
+        const candidates = nodes('.el-dropdown .content-action-item,.content-action-item.el-dropdown-selfdefine,.el-dropdown .el-dropdown-selfdefine')
+          .filter(node => !text(node));
+        if (candidates.length === 1) return candidates[0];
+        const preferred = candidates.filter(node => node.classList.contains('content-action-item'));
+        return preferred.length === 1 ? preferred[0] : undefined;
+      };
+      const ready = await waitFor(() => (authorIds().length > 0 && Boolean(findTrigger())) || canonical(location.href) !== expectedUrl);
+      if (ready) return ready;
+      if (canonical(location.href) !== expectedUrl) return attention('SOURCE_MISMATCH', '删除前离开目标文章页面，未执行删除');
+      const ids = authorIds();
+      if (ids.length !== 1 || ids[0] !== action.expectedAccountId) return attention('AUTHOR_MISMATCH', '目标文章作者与指定账号不符，拒绝删除');
+      const trigger = findTrigger();
+      if (!trigger) return attention('DELETE_CONTROL_UNAVAILABLE', '未找到目标文章的更多操作入口，未执行删除');
+      const findDeleteItem = (): HTMLElement | undefined => {
+        const controlId = trigger.getAttribute('aria-controls')
+          ?? trigger.closest('[aria-controls]')?.getAttribute('aria-controls')
+          ?? trigger.querySelector('[aria-controls]')?.getAttribute('aria-controls');
+        const scopedMenu = controlId ? document.getElementById(controlId) : null;
+        const menus = scopedMenu && visible(scopedMenu)
+          ? [scopedMenu]
+          : [...document.querySelectorAll('.el-dropdown-menu,[role="menu"]')].filter(menu => visible(menu) && !menu.closest('.comment-box,.subcomment-box,.comment-list,header,.nc-header'));
+        const items: HTMLElement[] = [];
+        for (const menu of menus) {
+          if (!scopedMenu && /标记为垃圾|当事人回复|设置精彩/u.test(text(menu))) continue;
+          const menuItems = [...menu.querySelectorAll<HTMLElement>('.el-dropdown-menu__item,[role="menuitem"],li')].filter(item => visible(item) && text(item) === '删除');
+          items.push(...menuItems);
+        }
+        return items.length === 1 ? items[0] : undefined;
+      };
+      const hover = (el: Element | null) => {
+        if (!el) return;
+        for (const type of ['pointerover', 'pointerenter', 'mouseover', 'mouseenter']) {
+          el.dispatchEvent(new MouseEvent(type, { bubbles: type === 'mouseover' || type === 'pointerover', cancelable: true }));
+        }
+      };
+      hover(trigger);
+      hover(trigger.closest('.el-dropdown'));
+      let menuBlocked = await waitFor(() => Boolean(findDeleteItem()) || canonical(location.href) !== expectedUrl, 1500);
+      if (menuBlocked) return menuBlocked;
+      if (!findDeleteItem()) {
+        (trigger as HTMLElement).click();
+        menuBlocked = await waitFor(() => Boolean(findDeleteItem()) || canonical(location.href) !== expectedUrl, 1500);
+        if (menuBlocked) return menuBlocked;
+      }
+      if (canonical(location.href) !== expectedUrl) return attention('SOURCE_MISMATCH', '展开删除菜单期间离开目标文章，未执行删除');
+      const deleteItem = findDeleteItem();
+      if (!deleteItem) return attention('DELETE_CONTROL_UNAVAILABLE', '未观察到目标文章的删除菜单项，未执行删除');
+      deleteItem.click();
+      const findDialog = (): HTMLElement | undefined => {
+        const dialogs = [...document.querySelectorAll<HTMLElement>('.feed-action-message-dialog,.el-dialog,[role="dialog"]')]
+          .filter(node => visible(node) && [...node.querySelectorAll('button')].some(visible));
+        const exact = dialogs.filter(node => node.classList.contains('feed-action-message-dialog'));
+        if (exact.length === 1) return exact[0];
+        const deleteDialogs = dialogs.filter(node => /删除|匿名模式/u.test(text(node)));
+        return deleteDialogs.length === 1 ? deleteDialogs[0] : undefined;
+      };
+      const dialogBlocked = await waitFor(() => Boolean(findDialog()) || canonical(location.href) !== expectedUrl, 5000);
+      if (dialogBlocked) return dialogBlocked;
+      if (canonical(location.href) !== expectedUrl) return attention('SOURCE_MISMATCH', '等待删除确认弹窗期间离开目标文章，未确认删除');
+      const dialog = findDialog();
+      if (!dialog) return attention('DELETE_DIALOG_UNAVAILABLE', '点击删除后未出现确认弹窗，未确认删除');
+      const buttons = [...dialog.querySelectorAll<HTMLButtonElement>('button')].filter(visible);
+      const stillDelete = buttons.filter(btn => text(btn) === '仍要删除');
+      const anonymousBtn = buttons.find(btn => text(btn) === '匿名模式');
+      let confirmBtn: HTMLButtonElement | undefined;
+      // Nowcoder delete-verify status===1 swaps submit to "匿名模式" and cancel to "仍要删除".
+      // Always choose "仍要删除" so we never accidentally anonymize instead of deleting.
+      if (stillDelete.length === 1) {
+        confirmBtn = stillDelete[0];
+      } else if (!anonymousBtn && /删除/u.test(text(dialog))) {
+        const standard = buttons.filter(btn => /^(?:确定|确认|确认删除|删除)$/u.test(text(btn)));
+        if (standard.length === 1) confirmBtn = standard[0];
+      }
+      if (!confirmBtn) return attention('DELETE_DIALOG_UNEXPECTED', '删除确认弹窗按钮不符合预期，未确认删除');
+      const boundary = guard(); if (boundary) return boundary;
+      if (canonical(location.href) !== expectedUrl || authorIds()[0] !== action.expectedAccountId) return attention('SOURCE_MISMATCH', '确认删除前页面或作者发生变化，未确认删除');
+      diagnostics.beforeSubmitAt = new Date().toISOString();
+      clicked = true;
+      diagnostics.submitClickedAt = new Date().toISOString();
+      confirmBtn.click();
+      const afterClick = guard(); if (afterClick) return afterClick;
+      const errToast = () => [...document.querySelectorAll('.el-message--error,.ant-message-error,.nc-toast')].find(node => visible(node) && /失败|错误|无权限|异常/u.test(text(node)));
+      const settled = await waitFor(() => Boolean(errToast()) || !dialog.isConnected || !visible(dialog) || canonical(location.href) !== expectedUrl, 3000);
+      if (settled) return settled;
+      const errNode = errToast();
+      if (errNode) return attention('DELETE_REJECTED', `牛客返回删除错误：${text(errNode).slice(0, 120)}`);
+      return { kind: 'article-delete-clicked', postUrl: expectedUrl, diagnostics };
+    }
 
     const editorUrl = 'https://www.nowcoder.com/creation/write/article';
     if (canonical(location.href) !== editorUrl) return attention('SOURCE_MISMATCH', '当前页不是牛客文章编辑器，未写入或发送');

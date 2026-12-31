@@ -23,7 +23,8 @@ export function postHoldUntil(now: number, posts: PostRecord): number | null {
 
 /** Undefined hold when comments run on their own account. Unreadable post records throw, so nothing is sent blind. */
 export async function readPostHold(configDir: string, now: number): Promise<number | null> {
-  if (!readCommentRoute(configDir)) return null;
+  const route = readCommentRoute(configDir);
+  if (!route || route.accountId !== ARTICLE_POLICY.accountId) return null;
   const state = JSON.parse(await readFile(join(configDir, 'nowcoder-autopilot', 'articles.json'), 'utf8')) as { slots: Record<string, unknown> };
   const root = join(configDir, 'nowcoder-articles'), times: string[] = [];
   for (const name of await readdir(root)) {

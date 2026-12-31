@@ -6,7 +6,7 @@ import { commentRoutePath, readCommentRoute } from '../../packages/bridge/src/op
 import { NowcoderPublishingControl } from '../../packages/bridge/src/operations/publishingControl.js';
 import { NowcoderOperationsActivity } from '../../packages/bridge/src/operations/activity.js';
 import { initialState, leadBudgetClosed } from '../../packages/bridge/src/operations/autopilot.js';
-import { postHoldUntil } from '../../packages/bridge/src/operations/postSpacing.js';
+import { postHoldUntil, readPostHold } from '../../packages/bridge/src/operations/postSpacing.js';
 import { createTemporaryDirectoryTracker } from '../helpers/temp.js';
 
 const dirs = createTemporaryDirectoryTracker();
@@ -58,6 +58,19 @@ it('gives the hour around a post to the post', () => {
   expect(postHoldUntil(at('11:00'), { settled: () => true })).toBeNull(); // gave up: comments carry on
   expect(postHoldUntil(at('12:00'), open)).toBeNull();
   expect(postHoldUntil(at('18:00'), open)).toBe(at('18:35'));
+});
+
+it('does not hold Edge comments around Chrome posts when comments.route.json binds a different account', async () => {
+  const root = await dirs.create('post-hold-');
+  const routeFile = commentRoutePath(root);
+  await mkdir(dirname(routeFile), { recursive: true });
+  await mkdir(join(root, 'nowcoder-articles'), { recursive: true });
+  await writeFile(join(root, 'nowcoder-autopilot', 'articles.json'), JSON.stringify({ slots: {} }));
+  const duringSlot = Date.parse('2026-12-31T10:35:00+08:00');
+  await writeFile(routeFile, JSON.stringify({ browser: 'edge', accountId: '154061340', since: '2026-12-30T14:00:00.000Z' }));
+  expect(await readPostHold(root, duringSlot)).toBeNull();
+  await writeFile(routeFile, JSON.stringify({ browser: 'chrome', accountId: '544222414', since: '2026-12-30T14:00:00.000Z' }));
+  expect(await readPostHold(root, duringSlot)).not.toBeNull();
 });
 
 it('routes only confirmed Edge comments to the collector and only Chrome comments to the article socket', async () => {

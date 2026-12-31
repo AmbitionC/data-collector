@@ -47,7 +47,7 @@ export function createNowcoderPublishingStores(config: { configDir: string; libr
     return { attempts, manualReplyBounds };
   }, {
     commentRoute, articleAccountId: ARTICLE_POLICY.accountId,
-    sharedAccount: () => { try { return commentRoute() !== undefined; } catch { return true; } },
+    sharedAccount: () => { try { return commentRoute()?.accountId === ARTICLE_POLICY.accountId; } catch { return true; } },
   });
   // Both hooks run inside the same queue, immediately before writing the durable dispatching attempt.
   const operations = new NowcoderOperationsStore(join(config.configDir, 'nowcoder-operations'), config.libraryRoot, {

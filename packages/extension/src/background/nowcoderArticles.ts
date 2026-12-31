@@ -81,12 +81,12 @@ export class NowcoderArticlesRunner {
     const identityMatches = (identity: NowcoderAccountIdentity) => identity.userId === action.expectedAccountId && identity.profileUrl === profileUrl;
     const isBarrier = (result: ArticlePageResult) => result.kind === 'attention' && (['VERIFICATION_REQUIRED', 'LOGIN_REQUIRED', 'ACCESS_RESTRICTED', 'ACCOUNT_RESTRICTED'].includes(result.code) || Boolean(result.diagnostics?.verificationObservedAt));
     const verifyAction = (postUrl?: string): ArticleAction => {
-      if (action.kind === 'account') throw new Error('No article content for account probe');
+      if (action.kind === 'account' || action.kind === 'article-delete') throw new Error('No article content for account or delete probe');
       return { kind: 'article-verify', title: action.title, body: action.body, expectedAccountId: action.expectedAccountId, ...(postUrl ? { postUrl } : {}) };
     };
     const receiptResult = async (result: ArticlePageResult, id: number, identity: NowcoderAccountIdentity, expectedUrl: string): Promise<ArticleResult> => {
       const receipt = result.kind === 'article-published' ? result.receipt : result.kind === 'article-verified' ? result.receipt : undefined;
-      if (action.kind === 'account' || !receipt || !articlePostUrlSchema.safeParse(expectedUrl).success || receipt.url !== expectedUrl || receipt.accountId !== action.expectedAccountId
+      if (action.kind === 'account' || action.kind === 'article-delete' || !receipt || !articlePostUrlSchema.safeParse(expectedUrl).success || receipt.url !== expectedUrl || receipt.accountId !== action.expectedAccountId
         || normalized(receipt.title) !== normalized(action.title) || normalized(receipt.body) !== normalized(action.body)
         || (result.kind === 'article-verified' && !identityMatches(result.identity))
         || await sourceUrl(id) !== expectedUrl) return preserve(attention('ARTICLE_RECEIPT_MISMATCH', '未观察到与指定文章、全文和作者一致的回执，禁止自动重发'), id);
@@ -166,6 +166,42 @@ export class NowcoderArticlesRunner {
       const identity = account.identity;
       if (action.kind === 'account') return account;
       if (action.kind === 'article-verify') return await (action.postUrl ? readDetail(action.postUrl, identity) : readProfile(accountId, identity));
+      if (action.kind === 'article-delete') {
+        const waitForDeleteRedirect = async (id: number, ms: number): Promise<boolean> => {
+          const deadline = Date.now() + ms;
+          for (;;) {
+            if (await sourceUrl(id) === profileUrl) return true;
+            if (!this.tabs.get || Date.now() >= deadline) return false;
+            await new Promise<void>(resolve => setTimeout(resolve, 250));
+          }
+        };
+        const deleteTabId = await create(action.postUrl);
+        let result: ArticlePageResult;
+        try {
+          result = await execute(deleteTabId, action);
+        } catch {
+          // Successful deletion immediately redirects to /users/<id> via deleteContent(),
+          // which may destroy executeScript before it resolves.
+          if (await waitForDeleteRedirect(deleteTabId, 3000)) {
+            return { kind: 'article-deleted', postUrl: action.postUrl, identity, deletedAt: new Date().toISOString(), ...(clickDiagnostics ? { diagnostics: clickDiagnostics } : {}) };
+          }
+          throw new Error('Article delete execution interrupted');
+        }
+        if (result.kind === 'attention') {
+          clickDiagnostics = result.diagnostics;
+          mayHaveSubmitted = result.submission === 'uncertain' || Boolean(result.diagnostics?.submitClickedAt);
+          return await preserve(result, deleteTabId);
+        }
+        if (result.kind === 'article-delete-clicked') {
+          clickDiagnostics = result.diagnostics;
+          mayHaveSubmitted = true;
+          if (await waitForDeleteRedirect(deleteTabId, 5000)) {
+            return { kind: 'article-deleted', postUrl: action.postUrl, identity, deletedAt: new Date().toISOString(), diagnostics: clickDiagnostics };
+          }
+          return await preserve(attention('DELETE_REDIRECT_NOT_OBSERVED', '已点击确认删除，但未观察到跳转到个人主页，请核验删除结果'), deleteTabId);
+        }
+        return await preserve(attention('ARTICLE_RESULT_INVALID', '删除页面未返回预期结果，请核验'), deleteTabId);
+      }
       const duplicate = await duplicatePreflight(accountId, identity); if (duplicate) return duplicate;
       editorId = await create(NOWCODER_ARTICLE_EDITOR_URL);
       const prepared = await execute(editorId, { ...action, kind: 'article-prepare' });

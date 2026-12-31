@@ -232,4 +232,28 @@ describe('Nowcoder article owned-tab runner', () => {
     release(); expect(await first).toMatchObject({ kind: 'account', identity });
     expect(h.created).toEqual([profile]); expect(runner.busy).toBe(false);
   });
+
+  it('deletes an own article only after proving account ownership and observing redirect to own profile', async () => {
+    const h = harness((url, request, id) => {
+      if (request.kind === 'account') return { kind: 'account', identity };
+      expect(url).toBe(detail);
+      expect(request.kind).toBe('article-delete');
+      h.pages.set(id, profile);
+      return { kind: 'article-delete-clicked', postUrl: detail, diagnostics: clicked };
+    });
+    expect(await new NowcoderArticlesRunner(h.tabs).run({ kind: 'article-delete', postUrl: detail, expectedAccountId: '544222414' }))
+      .toMatchObject({ kind: 'article-deleted', postUrl: detail, identity, deletedAt: expect.any(String), diagnostics: clicked });
+    expect(h.created).toEqual([profile, detail]);
+    expect(h.closed.sort()).toEqual([1, 2]);
+  });
+
+  it('treats executeScript destruction followed by own-profile redirect as a confirmed deletion', async () => {
+    const h = harness((_url, request, id) => {
+      if (request.kind === 'account') return { kind: 'account', identity };
+      h.pages.set(id, profile);
+      throw new Error('execution context destroyed');
+    });
+    expect(await new NowcoderArticlesRunner(h.tabs).run({ kind: 'article-delete', postUrl: detail, expectedAccountId: '544222414' }))
+      .toMatchObject({ kind: 'article-deleted', postUrl: detail, identity });
+  });
 });

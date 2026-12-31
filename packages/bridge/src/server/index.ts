@@ -2247,7 +2247,7 @@ export async function startBridge(options: StartBridgeOptions = {}): Promise<Bri
       const input = z.object({ browser: browserFamilySchema, accountId: nowcoderAccountIdSchema }).strict().parse(await readJson(request));
       return sendJson(response, 200, await articlesActivity.account(input.browser, input.accountId));
     }
-    const articleMatch = requestUrl.pathname.match(/^\/v1\/nowcoder\/articles\/(article-[a-f0-9]{12})(?:\/(preview|publish|verify))?$/u);
+    const articleMatch = requestUrl.pathname.match(/^\/v1\/nowcoder\/articles\/(article-[a-f0-9]{12})(?:\/(preview|publish|verify|delete))?$/u);
     if (articleMatch) {
       const id = articleMatch[1]!, action = articleMatch[2];
       if (!action && request.method === 'GET') {
@@ -2259,6 +2259,10 @@ export async function startBridge(options: StartBridgeOptions = {}): Promise<Bri
         const input = await readJson(request);
         if (action === 'preview') { z.object({}).strict().parse(input); return sendJson(response, 200, await articlesActivity.preview(id)); }
         if (action === 'publish') return sendJson(response, 200, await articlesActivity.publish(id, input));
+        if (action === 'delete') {
+          const value = z.object({ reason: z.string().trim().min(1).max(300).optional() }).strict().parse(input);
+          return sendJson(response, 200, await articlesActivity.deleteArticle(id, value.reason));
+        }
         const value = z.object({ key: z.string().regex(/^[a-zA-Z0-9_-]{12,100}$/u) }).strict().parse(input);
         return sendJson(response, 200, await articlesActivity.verify(id, value.key));
       }

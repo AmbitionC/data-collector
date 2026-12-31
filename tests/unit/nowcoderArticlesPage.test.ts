@@ -242,3 +242,50 @@ it('stops on explicit visible current-account restriction before editor submissi
   document.body.insertAdjacentHTML('beforeend', '<div role="alert">您的账号已被禁言</div>');
   expect(await runNowcoderArticlePage({ kind: 'account', expectedAccountId: '544222414' })).toMatchObject({ kind: 'attention', code: 'ACCOUNT_RESTRICTED', submission: 'not_attempted' });
 });
+
+describe('Nowcoder article delete DOM adapter', () => {
+  const deleteAction: Extract<ArticleAction, { kind: 'article-delete' }> = { kind: 'article-delete', postUrl, expectedAccountId: '544222414' };
+  function deletableDetail(options: { author?: string; mode?: 'normal' | 'noname' | 'anonymous-only' } = {}) {
+    const author = options.author ?? '544222414', mode = options.mode ?? 'normal';
+    vi.stubGlobal('location', new URL(postUrl)); document.title = '待删帖 - 牛客网';
+    document.body.innerHTML = `<main class="feed-detail"><section class="main-user-top"><div class="user-nickname"><a href="/users/${author}">作者</a></div></section><div class="feed-content-text">正文</div><div class="content-action-wrapper"><div class="el-dropdown"><span class="content-action-item tw-ml-7.5 el-dropdown-selfdefine" aria-controls="dropdown-menu-post"><svg></svg></span></div></div></main><ul id="dropdown-menu-post" class="el-dropdown-menu" style="display:none"><li class="el-dropdown-menu__item"><a href="/discuss/v2/post?id=123456">编辑</a></li><li class="el-dropdown-menu__item"><span>删除</span></li></ul>`;
+    const clickedButtons: string[] = [];
+    const trigger = document.querySelector('.content-action-item')!;
+    const menu = document.getElementById('dropdown-menu-post')!;
+    trigger.addEventListener('mouseenter', () => { menu.style.display = ''; });
+    menu.querySelectorAll('li')[1]!.addEventListener('click', () => {
+      const dialogHtml = mode === 'noname'
+        ? '<div class="el-dialog feed-action-message-dialog"><div class="message-body">内容可转为匿名</div><div class="message-bottom"><button>仍要删除</button><button>匿名模式</button></div></div>'
+        : mode === 'anonymous-only'
+        ? '<div class="el-dialog feed-action-message-dialog"><div class="message-body">是否转匿名</div><div class="message-bottom"><button>取消</button><button>匿名模式</button></div></div>'
+        : '<div class="el-dialog feed-action-message-dialog"><div class="message-body">你确定要删除此内容吗？</div><div class="message-bottom"><button>取消</button><button>确定</button></div></div>';
+      document.body.insertAdjacentHTML('beforeend', dialogHtml);
+      const dialog = document.querySelector('.feed-action-message-dialog')!;
+      dialog.querySelectorAll('button').forEach(btn => btn.addEventListener('click', () => {
+        clickedButtons.push(btn.textContent!.trim());
+        dialog.remove();
+      }));
+    });
+    return { clickedButtons };
+  }
+  it('deletes an own post via the hover dropdown and standard confirm dialog', async () => {
+    const { clickedButtons } = deletableDetail({ mode: 'normal' });
+    expect(await run(deleteAction)).toMatchObject({ kind: 'article-delete-clicked', postUrl, diagnostics: { submitClickedAt: expect.any(String) } });
+    expect(clickedButtons).toEqual(['确定']);
+  });
+  it('clicks 仍要删除 instead of 匿名模式 when Nowcoder shows the anonymity prompt', async () => {
+    const { clickedButtons } = deletableDetail({ mode: 'noname' });
+    expect(await run(deleteAction)).toMatchObject({ kind: 'article-delete-clicked', postUrl });
+    expect(clickedButtons).toEqual(['仍要删除']);
+  });
+  it('never clicks 匿名模式 when 仍要删除 is absent', async () => {
+    const { clickedButtons } = deletableDetail({ mode: 'anonymous-only' });
+    expect(await run(deleteAction)).toMatchObject({ kind: 'attention', code: 'DELETE_DIALOG_UNEXPECTED', submission: 'not_attempted' });
+    expect(clickedButtons).toEqual([]);
+  });
+  it('refuses to delete a post authored by another account', async () => {
+    const { clickedButtons } = deletableDetail({ author: '154061340' });
+    expect(await run(deleteAction)).toMatchObject({ kind: 'attention', code: 'AUTHOR_MISMATCH', submission: 'not_attempted' });
+    expect(clickedButtons).toEqual([]);
+  });
+});

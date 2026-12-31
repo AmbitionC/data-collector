@@ -42,9 +42,9 @@ export interface PruneReport {
 export async function defaultFetchDetail(postId: string): Promise<{ exists: boolean; views: number; likes: number; comments: number }> {
   const response = await fetch(`${DETAIL_DISCUSS}${postId}`, { signal: AbortSignal.timeout(8_000) });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  const payload = await response.json() as { data?: { frequencyData?: { viewCnt?: number; likeCnt?: number; totalCommentCnt?: number } } | null };
+  const payload = await response.json() as { data?: { title?: string | null; frequencyData?: { viewCnt?: number; likeCnt?: number; totalCommentCnt?: number } | null } | null };
   const data = payload.data;
-  if (!data) return { exists: false, views: 0, likes: 0, comments: 0 };
+  if (!data || (!data.title && !data.frequencyData)) return { exists: false, views: 0, likes: 0, comments: 0 };
   const f = data.frequencyData ?? {};
   return { exists: true, views: Number(f.viewCnt ?? 0), likes: Number(f.likeCnt ?? 0), comments: Number(f.totalCommentCnt ?? 0) };
 }
