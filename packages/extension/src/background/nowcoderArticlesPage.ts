@@ -267,11 +267,8 @@ export async function runNowcoderArticlePage(action: ArticlePageAction): Promise
       diagnostics.submitClickedAt = new Date().toISOString();
       confirmBtn.click();
       const afterClick = guard(); if (afterClick) return afterClick;
-      const errToast = () => [...document.querySelectorAll('.el-message--error,.ant-message-error,.nc-toast')].find(node => visible(node) && /失败|错误|无权限|异常/u.test(text(node)));
-      const settled = await waitFor(() => Boolean(errToast()) || !dialog.isConnected || !visible(dialog) || canonical(location.href) !== expectedUrl, 3000);
-      if (settled) return settled;
-      const errNode = errToast();
-      if (errNode) return attention('DELETE_REJECTED', `牛客返回删除错误：${text(errNode).slice(0, 120)}`);
+      // Return click evidence immediately without awaiting timers so Chrome MV3
+      // executeScript never hangs when deleteContent() starts navigating to /users/<id>.
       return { kind: 'article-delete-clicked', postUrl: expectedUrl, diagnostics };
     }
 

@@ -195,7 +195,7 @@ export class NowcoderArticlesRunner {
         if (result.kind === 'article-delete-clicked') {
           clickDiagnostics = result.diagnostics;
           mayHaveSubmitted = true;
-          if (await waitForDeleteRedirect(deleteTabId, 5000)) {
+          if (await waitForDeleteRedirect(deleteTabId, 10_000)) {
             return { kind: 'article-deleted', postUrl: action.postUrl, identity, deletedAt: new Date().toISOString(), diagnostics: clickDiagnostics };
           }
           return await preserve(attention('DELETE_REDIRECT_NOT_OBSERVED', '已点击确认删除，但未观察到跳转到个人主页，请核验删除结果'), deleteTabId);
