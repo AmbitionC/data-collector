@@ -1,6 +1,6 @@
-# 牛客面经与备考整理帖
+# 牛客面经与运营帖（发帖与旧帖维护）
 
-写法和情绪表达另见 [活人感与情绪](nowcoder-voice.md)（2026-11-09 用户要求评论和文章都带点情绪和活人感）。
+写作风格、标题规范、热帖技巧与 `agent-journey.cn` 引出规范统一以跨平台共用 Skill [interview-ops-writing](../../interview-ops-writing/SKILL.md) 为准（自动发帖运行器只读取该 Skill 及两份 references，不再拼接 11 月旧文档）。
 
 Use the plugin CLI for article actions. Browser UI is for explicit role setup, development inspection or a preserved manual handoff. Collection run contracts do not represent article publication.
 
@@ -8,8 +8,8 @@ Use the plugin CLI for article actions. Browser UI is for explicit role setup, d
 
 In each browser's Data Collector sidepanel, select and save its connection role:
 
-- Edge old account: **采集与评论** (`collector`, default).
-- Chrome posting account: **牛客发文** (`articles`).
+- Edge account (`154061340` 小陈的小木屋): **采集与评论** (`collector`, default) — runs automated interview collection + participates in dual-account comments.
+- Chrome account (`544222414` 妙脆角猫正在思考中): **牛客发文** (`articles`) — runs daily posts, weekly oldest-first low-view post cleanup, and participates in dual-account comments (yielding during its own AM/PM post windows).
 
 There is one connection per role. The articles connection does not replace the collector. Saving roles and reloads require all relevant work to be idle. Never rotate accounts to get around a limit or verification pause. Reuse each browser's existing login; do not export cookies.
 
@@ -29,11 +29,12 @@ The account command opens the specified own profile and verifies an owner-only s
 
 Keep files under an ignored `_inbox/_reports/...` directory outside the public collector repo. Use an absolute local JSON path (at most128KB).
 
-### 标题、多风格写作与网站承接（2026-12-31 更新）
+### 标题、多风格写作与网站承接（2026-12-31 最终版）
 
-- **共用写作内核**：面经与求职帖的多风格轮换、热帖技巧持续吸收和极简 `agent-journey.cn` 引出规范统一维护在跨平台共用 Skill [interview-ops-writing](../../interview-ops-writing/SKILL.md)（及其 [style-library.md](../../interview-ops-writing/references/style-library.md) 与 [hot-post-learnings.md](../../interview-ops-writing/references/hot-post-learnings.md)），牛客与小红书同步遵循，**不再强求前 200 字出现「整理/备考/题单/模拟/练习」读后感开场，也不再把单场面经硬砍为 5–7 题**。
-- **标题**：单场面经只写公司、岗位、轮次（如 `腾讯后台开发一面`），不加「整理版/备考题单/复盘」后缀；跨场专题真题清单和晚间二选一短帖用口语平实标题，不用「统计/汇总/干货/速看/收藏」营销词。
-- **多风格轮换**：上午面经在「零开场 + 分模块 + 完整原题（8–18 题）」「一句话亮点/感触切入 + 完整原题」「跨场专题真题清单」间轮换；晚间向「具体处境二选一站队短帖」倾斜，文末自然附 2–3 个精准话题标签（如 `#面经# #Agent面经#`）。仍严守不编造个人面试经历、不捏造数字的底线。
+- **共用写作内核（唯一准绳）**：面经与求职帖的多风格轮换、标题范式、热帖技巧持续吸收和极简 `agent-journey.cn` 引出规范统一维护在跨平台共用 Skill [interview-ops-writing](../../interview-ops-writing/SKILL.md)（及其 [style-library.md](../../interview-ops-writing/references/style-library.md) 与 [hot-post-learnings.md](../../interview-ops-writing/references/hot-post-learnings.md)），牛客与小红书同步遵循，**不再强求前 200 字出现「整理/备考/题单/模拟/练习」读后感开场，不再把单场面经硬砍为 5–7 题，严禁写「原帖发布于…」「以下为原记录…」搬运元信息**。
+- **标题**：单场面经只写公司、岗位、轮次（如 `腾讯后台开发一面`、`美团AI应用开发面经`），不加「整理版/备考题单/复盘」后缀；跨场专题真题清单像牛友随手起的笔记名（如 `RAG混合检索高频面试题`、`Agent上下文管理常考题`）；晚间短帖用直白疑问（如 `短链项目还留不留`、`AI写的项目就没含金量了吗`）。**严禁自媒体/AI 逗号腔标题**（如 `XX这块，专抠这几个坑`、`最近几场都在问这几个坑`、`大厂一面一般怎么深挖`、`避坑/必看/干货/速看/收藏/统计/汇总`）。
+- **排版**：每个模块标题后、每一道编号题之间都必须空一行独立成段（`\n\n`，`formatArticleBody` 自动兜底），中英文数字间不刻意加盘古空格，不用「」引号与 Markdown 符号；文末单独一行附 2–3 个精准话题标签（如 `#面经# #Agent面经#`）。
+- **多风格轮换**：上午面经在「零开场 + 分模块 + 完整原题（8–18 题）」「一句话亮点/感触切入 + 完整原题」「跨场专题真题清单」间轮换；晚间向「具体处境二选一站队短帖（50% `ask`）」倾斜。仍严守不编造个人面试经历、不捏造数字的底线。
 - **极简泛化的 `agent-journey.cn` 引出**：遵循单账号近 7 天 ~7% 占比（Bridge 8% 硬上限）且不连发；轮到引流回合时，只守 3 条硬边界（恰好 1 次裸域名 `agent-journey.cn` + 同分句如实说明自己维护/整理 + 同句无导流词），按当篇最顺的方式从篇幅溢出 / 个人归档 / 数据溯源 / 单题卡点补充中任选一种，不卡死固定句式或位置。
 
 Content example (adapt the specific questions and site use to verified sources):
@@ -42,7 +43,7 @@ Content example (adapt the specific questions and site use to verified sources):
 {
   "schemaVersion": 1,
   "title": "腾讯 Agent 开发一面",
-  "body": "我的备考题单先记这两问\n\n1. RAG 的效果怎么测，检索结果和最终答案分别看什么？\n\n2. Agent 用完步数还没完成，哪些结果要保留，怎么告诉用户？\n\nRAG 评测这题，我准备拿同一组问题比两套方案，分别记录资料有没有找对、答案有没有答对。我维护的 Agent Journey 中的评测拆解也按这两个环节展开；练的时候先留住答错的那几条，逐条查是哪一步出了问题",
+  "body": "一、项目与架构深挖\n\n1. RAG的效果怎么测，检索结果和最终答案分别看什么？\n\n2. Agent用完步数还没完成，哪些结果要保留，怎么告诉用户？\n\n二、追问与兜底\n\n3. 工具调用超时以后怎么区分可重试和不可重试？\n\n完整对比和评测指标表文字帖放不下，顺手存到自己维护的agent-journey.cn笔记库里了。\n\n#面经# #腾讯# #Agent面经#",
   "browser": "chrome",
   "accountId": "123456789",
   "provenance": "compiled",
@@ -50,7 +51,23 @@ Content example (adapt the specific questions and site use to verified sources):
 }
 ```
 
-Select questions from verified full sources. Record source URLs privately; distinguish actual questions from editorial follow-ups. Reference real interview-post structure: short introduction, grouped numbered questions, brief useful takeaway. Use the account's first-person preparation/practice voice without a source-library opening. Do not invent an interviewer, duration, result or personal interview experience for compiled material. Keep its preparation/practice context clear in the body, with a natural word such as 练习、模拟、备考 or 整理 (2026-11-30: the fixed 备考题单 phrase read as machine-written); keep the title to company, role and round. When a site mention is warranted and allowed, use the full brand name `Agent Journey` with a concrete, verified use and truthful relationship; never use the name as a substitute to evade moderation or solicit search. Check body/title limits and keep prose concise. The example illustrates wording, not a preapproved public post; verify the stated content for each actual draft.
+Select full questions from verified sources (8–18 questions for a single interview). Record source URLs privately; do not invent an interviewer, duration, result or personal interview experience, and do not add source-date or compilation disclaimers (`原帖发布于…` / `以下为原记录…` / `非本人实录`). Keep the title clean and natural; check `articleRejection` / `dataRejection` / `topicRoundupRejection` guards before publishing.
+
+## Prune old zero-engagement low-view posts (oldest first)
+
+To maintain a clean account profile without losing local quota/dedup ledgers:
+
+```bash
+# Audit only (read-only)
+node packages/bridge/dist/cli.js nowcoder articles prune --min-age-days 14 --max-views 300 --max-likes 0 --max-comments 0 --limit 3
+# Execute via Chrome extension (oldest createdAt first, max 3 per run, weekly LaunchAgent Sun 04:30)
+node packages/bridge/dist/cli.js nowcoder articles prune --execute --min-age-days 14 --max-views 300 --max-likes 0 --max-comments 0 --limit 3
+```
+
+Safety guarantees:
+- **Oldest-first order**: Always selects candidates by `createdAt` ascending (earliest published posts first), then lower views as tie-breaker.
+- **Author & dialog safety**: Verifies logged-in account matches post author ID; when Nowcoder's `delete-verify` dialog offers `匿名模式` vs `仍要删除`, **always clicks `仍要删除`** and never converts to anonymous; returns synchronously after clicking to avoid MV3 navigation hangs, waits for redirect to `/users/<accountId>`, then double-verifies via Nowcoder's public detail API (`title: null && frequencyData: null`) before marking `prunedAt` / `pruneReason`.
+- **Ledger preservation**: Never deletes local `~/.data-collector/nowcoder-articles/*.json` files so `publishingControl` `knownRequestIds` and history integrity remain intact.
 
 ```bash
 node packages/bridge/dist/cli.js nowcoder articles draft --file /absolute/draft.private.json
