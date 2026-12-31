@@ -198,6 +198,20 @@ it('fences simultaneous comment and article promotion even with shared capacity,
   expect((await operations.get(seeded.id))?.publicationAttempts ?? []).toHaveLength(0);
   expect((await articles.get(a.id))?.publicationAttempts ?? []).toHaveLength(0);
   expect((await publishingControl.status()).domainBudget).toMatchObject({ counted: 16, withDomain: 0, allowNext: true });
+  // Once explicitly authorized via comments.lead.json, only one of concurrent comment+article brand sends fits the single open slot.
+  await writeFile(join(c.root, 'nowcoder-autopilot', 'comments.lead.json'), JSON.stringify({ mode: 'live', promotionAllowed: true }));
+  const current = (await operations.get(seeded.id))!;
+  const domainEntry = await operations.update(seeded.id, { revision: current.revision, contextHash: current.contextHash, conversationHash: current.conversation!.hash,
+    drafts: { ...current.drafts!, primary: '我维护的 agent-journey.cn 里有项目练习' } });
+  const domainComment = () => operations.beginPublication(seeded.id, { ...seeded.input, revision: domainEntry.revision }, randomUUID(),
+    { binding: { browser, accountId, since: '2026-01-01T00:00:00.000Z', observedAt: new Date().toISOString() }, current: () => true });
+  let da = await articles.import({ schemaVersion: 1, title: '备考题单', body: '第一段先写练习感受\n\n我维护的 agent-journey.cn 里有题目', browser, accountId, provenance: 'compiled', sourceUrls: [] });
+  da = await articles.savePreview(da.id, { userId: accountId, nickname: '测试', profileUrl: 'https://www.nowcoder.com/users/' + accountId, observedAt: new Date().toISOString() });
+  const publishDomainArticle = () => articles.beginPublication(da.id, { revision: da.revision, contentHash: da.contentHash, browser, accountId, key: 'authorized-domain-art-key', send: true }, randomUUID());
+  const authorized = await Promise.allSettled([domainComment(), publishDomainArticle()]);
+  expect(authorized.filter(r => r.status === 'fulfilled')).toHaveLength(1);
+  expect(authorized.filter(r => r.status === 'rejected')).toHaveLength(1);
+  expect((await publishingControl.status()).domainBudget).toMatchObject({ counted: 17, withDomain: 1, unconfirmedWithDomain: 1, allowNext: false });
 });
 
 const assigned = { browser: 'chrome' as const, accountId: '123456', since: '2026-01-01T00:00:00.000Z' };
@@ -280,9 +294,10 @@ it('reserves manual replies across roles without fabricating a plugin attempt or
     expect(result.usage).toEqual({ lastHour: 0, last24Hours: 0 });
     expect(result.manualReservations).toEqual({ lastHour: 1, last24Hours: 1 });
     expect(result.nextAllowedAt).toBe(articleNext);
-    expect(result.domainBudget).toBeUndefined();
-    expect((await publishingControl.articleStatus()).domainBudget).toBeUndefined();
+    expect(result.domainBudget).toMatchObject({ counted: 1, withDomain: 1, unconfirmedWithDomain: 1, allowNext: false });
+    expect((await publishingControl.articleStatus()).domainBudget).toMatchObject({ counted: 1, withDomain: 1, unconfirmedWithDomain: 1, allowNext: false });
     expect((await publishingControl.articleStatus()).nextAllowedAt).toBe(articleNext);
+    await expect(publishingControl.assertCapacity(1, true, true)).rejects.toMatchObject({ code: 'PUBLISH_DOMAIN_SHARE' });
     await expect(publishingControl.assertCapacity(2, true)).rejects.toMatchObject({ code: 'PUBLISH_BUDGET_EXHAUSTED' });
     await expect(publishingControl.assertArticleCapacity()).rejects.toMatchObject({ code: 'PUBLISH_INTERVAL_REQUIRED' });
     expect((await operations.get(a.id))?.publicationAttempts ?? []).toHaveLength(0);

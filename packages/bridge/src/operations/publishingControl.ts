@@ -185,14 +185,22 @@ export class NowcoderPublishingControl {
     // A socket or the start time of the latest assignment cannot identify a previous author.
     if (!account) return undefined;
     const { days, maxPercent } = NOWCODER_DOMAIN_POLICY;
-    if (history.manual.some(bound => bound > now - days * DAY)) return undefined;
-    let counted = 0, withDomain = 0, unconfirmedWithDomain = 0;
+    // Manual replies lack verified outgoing text and owner binding: reserve each in-window manual
+    // reply conservatively as one worst-case unconfirmed domain unit on both accounts rather than
+    // erasing budget visibility for a full week. Since (D+k+1)/(C+k+1) is monotonic in k, reserving
+    // all M manual replies is a strict mathematical upper bound on true share.
+    const manualInWindow = history.manual.filter(bound => bound > now - days * DAY).length;
+    let counted = manualInWindow, withDomain = manualInWindow, unconfirmedWithDomain = manualInWindow;
     for (const event of history.attempts) {
       const { publication, hasDomain } = event;
       const at = Date.parse(publication.diagnostics?.submitClickedAt ?? publication.createdAt);
       if (publication.state === 'rejected' || at <= now - days * DAY || at > now) continue;
-      // Legacy, unbound comments must never grant credit to whichever account is selected now.
-      if (!event.accountId) return undefined;
+      // Legacy unbound plain comments never grant credit, and cannot increase domain share;
+      // unbound domain or unknown-copy attempts still fail closed.
+      if (!event.accountId) {
+        if (hasDomain !== false) return undefined;
+        continue;
+      }
       if (event.accountId !== account) continue;
       if (hasDomain === undefined) return undefined;
       if (publication.state !== 'published') {

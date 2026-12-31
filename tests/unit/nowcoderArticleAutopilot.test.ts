@@ -147,11 +147,15 @@ describe('anti-template (2026-12-09 owner: posts all looked the same)', () => {
     remember(state, 'interview', post('字节飞书AI应用工程师一面', '字节飞书AI应用工程师一面的题我练了一遍\n\n1. 题\n\n结尾甲'));
     expect(repetition(post('字节飞书AI应用工程师一面', '字节飞书AI应用工程师一面跨度很大\n\n1. 题\n\n结尾乙'), state.recent!)).toBeUndefined();
   });
-  it('bans the fixed site sentence and identity line, and alternates the morning link', async () => {
+  it('bans the fixed site sentence and identity line, enforces mid-body honest domain mention, and alternates the morning link', async () => {
     expect(articleRejection({ ...article, body: `${body}\n\n这场面试的完整题目和解析在我自己维护的 agent-journey.cn` }, 'Tencent')).toBe('stock-phrase');
     expect(articleRejection({ ...article, body: `${body}\n\n我在 agent-journey.cn 把这题拆了` }, 'Tencent', { domain: false })).toBe('domain-present');
-    const prompts: string[] = [], { deps } = harness(); deps.generate = async prompt => { prompts.push(prompt); return { value: { ...article, body: `${body}\n\n我在 agent-journey.cn 把这题拆了` } }; };
-    const state = initialArticleState(); remember(state, 'interview', { ...article, body: `${body}\n\nagent-journey.cn` });
+    expect(articleRejection({ ...article, body: `我维护的agent-journey.cn整理了这场的练习题。\n\n${body}` }, 'Tencent', { domain: true })).toBe('domain-in-opening');
+    expect(articleRejection({ ...article, body: `${body}\n\n这道题在agent-journey.cn上有拆解。` }, 'Tencent', { domain: true })).toBe('brand-disclosure');
+    expect(articleRejection({ ...article, body: `${body}\n\n这道题的拆解我也整理在自己维护的agent-journey.cn里了，可以去看看。` }, 'Tencent', { domain: true })).toBe('brand-solicitation');
+    expect(articleRejection({ ...article, body: `${body}\n\n这道题的拆解我也整理在自己维护的agent-journey.cn里了。` }, 'Tencent', { domain: true })).toBeUndefined();
+    const prompts: string[] = [], { deps } = harness(); deps.promotionAllowed = true; deps.generate = async prompt => { prompts.push(prompt); return { value: { ...article, body: `${body}\n\n这道题的拆解我也整理在自己维护的agent-journey.cn里了。` } }; };
+    const state = initialArticleState(); remember(state, 'interview', { ...article, body: `${body}\n\n这道题的拆解我也整理在自己维护的agent-journey.cn里了。` });
     expect((await run(state, deps)).outcome).toBe('no_article');
     expect(prompts[0]).toContain('这一篇不提任何网站');
     expect(prompts[1]).toContain('<style_guide>');

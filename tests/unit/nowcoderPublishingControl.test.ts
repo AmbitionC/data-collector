@@ -175,16 +175,16 @@ async function sameAccount(history: ReturnType<typeof sample>[]) {
   return new NowcoderPublishingControl(path, async () => history, { now: () => base, commentRoute: () => route, articleAccountId: accountId });
 }
 it.each(['article', 'comment'] as const)('rechecks one shared seven-day cap after a %s takes the last slot', async channel => {
-  const history = Array.from({ length: 48 }, (_, i) => sample(i, i < 2, i % 5 ? 'comment' : 'article'));
+  const history = Array.from({ length: 36 }, (_, i) => sample(i, i < 2, i % 5 ? 'comment' : 'article'));
   const control = await sameAccount(history);
-  // 3/49 exceeds 6%, while 3/50 fits exactly.
-  expect((await control.status()).domainBudget).toMatchObject({ counted: 48, withDomain: 2, allowNext: false });
-  history.push(sample(48));
-  expect((await control.recoverySnapshot()).publishing.domainBudget).toMatchObject({ counted: 49, withDomain: 2, allowNext: true });
+  // 3/37 exceeds 8%, while 3/38 fits within 8%.
+  expect((await control.status()).domainBudget).toMatchObject({ counted: 36, withDomain: 2, allowNext: false });
+  history.push(sample(36));
+  expect((await control.recoverySnapshot()).publishing.domainBudget).toMatchObject({ counted: 37, withDomain: 2, allowNext: true });
   await expect(control.assertArticleCapacity(true, accountId)).resolves.toBeUndefined();
   await expect(control.assertCapacity(1, false, true)).resolves.toBeUndefined();
-  history.push(sample(49, true, channel, 'dispatching'));
-  expect((await control.articleStatus()).domainBudget).toEqual({ days: 7, maxPercent: 6, counted: 50, withDomain: 3, unconfirmedWithDomain: 1, allowNext: false });
+  history.push(sample(37, true, channel, 'dispatching'));
+  expect((await control.articleStatus()).domainBudget).toEqual({ days: 7, maxPercent: 8, counted: 38, withDomain: 3, unconfirmedWithDomain: 1, allowNext: false });
   await expect(control.assertArticleCapacity(true, accountId)).rejects.toMatchObject({ code: 'PUBLISH_DOMAIN_SHARE' });
   await expect(control.assertCapacity(1, false, true)).rejects.toMatchObject({ code: 'PUBLISH_DOMAIN_SHARE' });
   await expect(control.assertCapacity()).resolves.toBeUndefined();
@@ -259,7 +259,10 @@ it('never grants a brand slot using another owner’s plain history', async () =
   }
   await expect(control.assertArticleCapacity(true)).rejects.toMatchObject({ code: 'PUBLISH_DOMAIN_SHARE' });
 });
-it('withholds both brand budgets on unbound history without resetting comment limits', async () => {
+it('ignores unbound plain legacy history without granting credit, while withholding on unbound domain history', async () => {
+  const plainLegacy = { ...sample(1, false, 'comment', 'published', base - 10 * 60_000), accountId: undefined };
+  const controlPlain = await sameAccount([plainLegacy]);
+  expect((await controlPlain.status()).domainBudget).toMatchObject({ counted: 0, withDomain: 0, allowNext: false });
   const unknown = { ...sample(1, true, 'comment', 'uncertain', base - 10 * 60_000), accountId: undefined };
   const control = await sameAccount([unknown]);
   const status = await control.status();
@@ -290,7 +293,8 @@ it('uses the recorded upper bound for spacing, hour, day and week without guessi
   await expect(control.assertCapacity(1, true)).rejects.toMatchObject({ code: 'PUBLISH_BUDGET_EXHAUSTED' });
   now = base + day;
   await expect(control.assertCapacity()).resolves.toBeUndefined();
-  expect((await control.status()).domainBudget).toBeUndefined();
+  expect((await control.status()).domainBudget).toMatchObject({ counted: 1, withDomain: 1, unconfirmedWithDomain: 1, allowNext: false });
+  await expect(control.assertCapacity(1, true, true)).rejects.toMatchObject({ code: 'PUBLISH_DOMAIN_SHARE' });
   now = base + 7 * day;
-  expect((await control.articleStatus()).domainBudget).toMatchObject({ counted: 0, allowNext: false });
+  expect((await control.articleStatus()).domainBudget).toMatchObject({ counted: 0, withDomain: 0, allowNext: false });
 });
