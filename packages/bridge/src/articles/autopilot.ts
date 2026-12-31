@@ -145,7 +145,7 @@ const RULES = `你在牛客发一篇真实高密度的面经原题分享。<sour
 - 标题只写公司、岗位、轮次，如「腾讯后台开发一面」，不加「整理版」「备考题单」「复盘」后缀。
 - 守住真实边界：不编造个人面试经过（不写「我昨天刚面完」「面试官问我」「拿了OC」），也不写「根据公开面经」「非本人实录」等免责声明。
 - 严禁教辅导师腔（「这块主要看」「容易答偏的地方在于」「建议直接拿去刷」）、表演式自我怀疑（「有点心虚」「想简单了」）、押韵金句（「A 和 B 是两件事」）。
-- 排版像真人手打：中英文之间不刻意加盘古空格，不用「」引号，不用 Markdown 符号（如 ## 标题、**加粗**），段落之间空一行；最后单独一行自然附 2 到 3 个精准话题标签（如 #面经# #字节# #后端面试#）。
+- 排版像真人手打：中英文之间不刻意加盘古空格，不用「」引号，不用 Markdown 符号（如 ## 标题、**加粗**），**模块标题和每一道编号题之间都空一行（独立成段），绝不挤在一起**；最后单独一行自然附 2 到 3 个精准话题标签（如 #面经# #字节# #后端面试#）。
 - 不出现前文没交代过的人名或概念；题目太少不足以成文时 decision 填 skip。${ARTICLE_SMELL_RULES}`;
 
 const TOPIC_ROUNDUP_RULES = `你在牛客发一篇「跨场专题真题清单」，围绕一个具体高频考点（如 RAG 检索排序、Agent 上下文与记忆、工具调用与重试兜底、并发与缓存、Agent 评测），把 <site_questions> 里多家大厂近期真题聚在一起方便大家集中刷。
@@ -311,6 +311,17 @@ export const dePangu = (text: string): string => text
   .replace(/([A-Za-z0-9])[ \t]+([\u4e00-\u9fff])/gu, '$1$2')
   .replace(/[「」『』]/gu, '')
   .trim();
+
+/** Ensure module headings and every numbered question sit in their own blank-line-separated paragraph (while keeping A/B/C/D options grouped). */
+export const formatArticleBody = (text: string): string => {
+  const lines = dePangu(text).replace(/\r\n/gu, '\n').split('\n').map(l => l.trim()).filter(Boolean);
+  const out: string[] = [];
+  for (const line of lines) {
+    if (out.length && /^[A-D][.、．\s]/u.test(line)) out[out.length - 1] += `\n${line}`;
+    else out.push(line);
+  }
+  return out.join('\n\n');
+};
 
 /** One model call, retried once: a single timeout must not cost the slot (2026-12-02 起草超时). */
 async function generateOnce(deps: ArticleDeps, prompt: string) {
@@ -616,7 +627,7 @@ export async function runArticleAutopilot(input: { configDir: string; live: bool
     }, ...(manual ? { manualSlot: manual } : {}), ...(dataEnabled ? { dataBundle: () => dataBundle(join(input.configDir, 'nowcoder-autopilot')) } : {}), ...(soeEnabled ? { soe: siteSoe } : {}), ...(['data', 'interview', 'soe'].includes(process.env.NOWCODER_ARTICLE_KIND ?? '') ? { kind: process.env.NOWCODER_ARTICLE_KIND as 'data' | 'interview' | 'soe' } : {}), ...(['bare-modules', 'hook-feel-full', 'topic-roundup'].includes(process.env.NOWCODER_INTERVIEW_STYLE ?? '') ? { interviewStyle: process.env.NOWCODER_INTERVIEW_STYLE as InterviewStyle } : {}), sleep: ms => new Promise(resolve => setTimeout(resolve, ms)), notify: notifyUser(input.configDir), source: text,
     wakeBrowser: () => new Promise<void>(resolve => { if (process.platform !== 'darwin') return resolve(); const child = spawn('/usr/bin/open', ['-g', '-b', 'com.google.Chrome'], { stdio: 'ignore' }); child.on('close', () => resolve()); child.on('error', () => resolve()); }), generate: async prompt => {
       const res = await draftJson<GeneratedArticle>(prompt, SCHEMA, { effort: 'high', timeoutMs: ARTICLE_POLICY.codexTimeoutMs });
-      return { ...res, value: { ...res.value, title: dePangu(res.value.title), body: dePangu(res.value.body) } };
+      return { ...res, value: { ...res.value, title: dePangu(res.value.title), body: formatArticleBody(res.value.body) } };
     },
     catalog: async () => (JSON.parse(await text(CATALOG)) as { data: { navData: any[] } }).data.navData.flatMap(company => leaves(company.children ?? [], company.key)) };
   // Waiting only happens inside a slot window, so logging it explains a missed slot (2026-11-11 evening).

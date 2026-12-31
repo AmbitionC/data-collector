@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { articleRejection, articleTick, dataRejection, currentSlot, extractQuestions, initialArticleState, isSoeDay, nextForm, nextInterviewStyle, pickSoeQuestions, pickSources, remember, repetition, soeModuleLines, soeRejection, topicRoundupRejection, type ArticleDeps, type GeneratedArticle, type Leaf, type SoePaper, type SoeQuestion } from '../../packages/bridge/src/articles/autopilot.js';
+import { articleRejection, articleTick, dataRejection, currentSlot, extractQuestions, formatArticleBody, initialArticleState, isSoeDay, nextForm, nextInterviewStyle, pickSoeQuestions, pickSources, remember, repetition, soeModuleLines, soeRejection, topicRoundupRejection, type ArticleDeps, type GeneratedArticle, type Leaf, type SoePaper, type SoeQuestion } from '../../packages/bridge/src/articles/autopilot.js';
 
 const AM = Date.parse('2026-11-07T02:40:00.000Z'); // 10:40 Shanghai
 const body = `今晚拿这场的题自己模拟练习一遍，下面是我挑的几题。\n\n1. 队列不一致怎么定位？\n\n${'先画时间线，再看消息和状态。'.repeat(30)}`;
@@ -107,6 +107,7 @@ describe('article autopilot', () => {
     expect(articleRejection({ ...article, title: '腾讯 二面｜整理版' }, 'Tencent')).toBe('title');
     // Zero-opener bare-modules style is valid without forced "整理/备考/模拟/练习" opening words.
     expect(articleRejection({ ...article, body: `一、项目深挖\n\n1. 队列不一致怎么定位？\n\n${'2. 异步消费怎么保证幂等和重试上限？\n\n'.repeat(12)}#面经# #腾讯#` }, 'Tencent')).toBeUndefined();
+    expect(formatArticleBody('二、Embedding与RRF\n6. 第一问\n7. 第二问\nA. 选项甲\nB. 选项乙')).toBe('二、Embedding与RRF\n\n6. 第一问\n\n7. 第二问\nA. 选项甲\nB. 选项乙');
     expect(articleRejection({ ...article, body: body.replace('下面是', '今天热榜上看到，下面是') }, 'Tencent')).toBe('mentions-hot-list');
     expect(articleRejection({ ...article, body: `${body}\n\n这里我卡了` }, 'Tencent')).toBe('stock-phrase');
     expect(articleRejection({ ...article, body: `${body}\n\n面试官问我这题` }, 'Tencent')).toBe('invented-experience');
