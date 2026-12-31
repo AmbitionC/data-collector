@@ -88,9 +88,10 @@ export function pickSources(leaves: Leaf[], used: string[], lastCompany: string 
 }
 
 const mentionsSite = ({ title, body }: GeneratedArticle) => hasBrandMention([title, body].join('\n'));
+const AI_TITLE_CLICHE = /这块[，,]|这几个坑|这几道坑|专抠|都在追问这|都在问这几|一般怎么深挖|避坑|必看|天花板|保姆级/u;
 export function articleRejection(article: GeneratedArticle, company: string, options: { domain?: boolean; recent?: RecentPost[] } = {}): string | undefined {
   const label = COMPANIES.find(([key]) => key === company)?.[1] ?? company, { title, body } = article;
-  if (!title.includes(label) || title.length > 40 || /整理版|备考题单|复盘|｜/u.test(title)) return 'title';
+  if (!title.includes(label) || title.length > 40 || /整理版|备考题单|复盘|｜/u.test(title) || AI_TITLE_CLICHE.test(title)) return 'title';
   if (body.length < 200 || body.length > 3500) return 'length';
   if (/https?:|www\.|注册|会员|扫码|私信/iu.test(body)) return 'promotion';
   if (brandMentionCount(title + '\n' + body) > 1) return 'domain-repeated';
@@ -111,7 +112,7 @@ export function articleRejection(article: GeneratedArticle, company: string, opt
 
 export function topicRoundupRejection(article: GeneratedArticle, options: { domain?: boolean; recent?: RecentPost[] } = {}): string | undefined {
   const { title, body } = article;
-  if (title.length < 6 || title.length > 30 || /统计|数据|分析|总结|汇总|干货|速看|收藏|整理版|备考题单/u.test(title)) return 'title';
+  if (title.length < 6 || title.length > 30 || /统计|数据|分析|总结|汇总|干货|速看|收藏|整理版|备考题单/u.test(title) || AI_TITLE_CLICHE.test(title)) return 'title';
   if (body.length < 300 || body.length > 3500) return 'length';
   if (/https?:|www\.|注册|会员|扫码|私信|加群/iu.test(body)) return 'promotion';
   if (brandMentionCount(title + '\n' + body) > 1) return 'domain-repeated';
@@ -149,7 +150,7 @@ const RULES = `你在牛客发一篇真实高密度的面经原题分享。<sour
 - 不出现前文没交代过的人名或概念；题目太少不足以成文时 decision 填 skip。${ARTICLE_SMELL_RULES}`;
 
 const TOPIC_ROUNDUP_RULES = `你在牛客发一篇「跨场专题真题清单」，围绕一个具体高频考点（如 RAG 检索排序、Agent 上下文与记忆、工具调用与重试兜底、并发与缓存、Agent 评测），把 <site_questions> 里多家大厂近期真题聚在一起方便大家集中刷。
-- 标题平实具体、8 到 24 字，点明专题和方向（如「最近字节美团快手Agent一面都在追问这几道」「Agent上下文和记忆，大厂一面一般怎么深挖」），禁用「统计」「数据」「分析」「总结」「汇总」「干货」「速看」「收藏」。
+- 标题平实具体、6 到 22 字，像牛客真实面经/笔记名（如「Agent上下文管理高频面试题」「RAG混合检索常考题」「字节美团Agent一面高频题」），禁用「统计」「数据」「分析」「总结」「汇总」「干货」「速看」「收藏」，也严禁「XX这块，专抠这几个坑」「最近几场都在追问这几道」「一般怎么深挖」「避坑」这类自媒体逗号腔。
 - 开头 1 到 2 句直接点出这个专题最近为什么容易被连环追问，绝不写「热榜」「热帖」「今天刷到」「看完很感慨」。
 - 从 <site_questions> 里挑 8 到 12 道同专题真实题目，每题单独编号并自然标明公司（如「1. 字节一面：...」，严禁照抄「字节｜标题：」带竖线格式！），在关键题后补半句大白话卡点提示，不写长篇教材答案。
 - 守住真实边界：不编自己面过哪家或当过面试官；中英文间不刻意加空格，不用「」和 Markdown 符号，段落空一行；最后单独一行附 2 到 3 个精准话题标签（如 #面经# #Agent面经# #秋招#）。${ARTICLE_SMELL_RULES}`;
@@ -266,7 +267,7 @@ export const DATA_RULES = `你在牛客随手发一篇求职或技术备考相�
 - 不编个人经历（不写自己面过哪家、拿过 offer、当过面试官或在某公司工作），也完全不必每篇交代「我维护一个面经站」这种身份句。
 - 引用题目只能来自 <site_questions>，用自然大白话顺口提（不要用「字节｜字节后端一面：」这种带竖线的题库搬运体！）；要用数字只能用 <stats> 里的，原样照抄。
 - 严禁公众号模板：不写排比反问、不写「风向变了」「多一个名词多一个雷」这类押韵金句收尾、不写「大家怎么看」「评论区聊聊」、不在句尾放 😂。
-- 标题平铺直叙、6 到 20 字，不用营销词（统计、数据、分析、总结、汇总、干货、速看、建议收藏）。
+- 标题平铺直叙、6 到 20 字，像牛客热帖随手起的名字（如「AI写的项目就没含金量了吗」「短链项目还留不留」「后端转Agent日常实习求助」「RAG混合检索高频面试题」），严禁「XX这块，专抠这几个坑」「最近几场都在问这几个坑」「一般怎么深挖」「避坑」及营销词（统计、数据、分析、总结、汇总、干货、速看、建议收藏）。
 - 正文口语自然、带一点生活化毛边，中英文间不刻意加空格，不用「」引号和 Markdown 符号（如 ## 标题、**加粗**），段落之间空一行；最后单独一行附 2 到 3 个精准话题标签（如 #校招# #实习# #后端面试#）。
 - 正文和标题都不出现任何网址、品牌或域名，不推销网站，不和 <recent_titles> 重复。${ARTICLE_SMELL_RULES}`;
 
@@ -364,7 +365,7 @@ async function reportMissedSlots(state: ArticleState, deps: ArticleDeps, save: (
 }
 
 export const DATA_FORMS: Record<DataForm, { rule: string; min: number; max: number; numbered: number }> = {
-  list: { min: 300, max: 1200, numbered: 4, rule: '极简题单：从 <site_questions> 里挑 4 到 5 道围绕同一个坑的题，每道单独编号并顺口标明公司，只用半句大白话点一下卡点，不要写长篇教材解析。标题平实随手，比如「最近几场Agent面经都在问这几个坑」。' },
+  list: { min: 300, max: 1200, numbered: 4, rule: '极简题单：从 <site_questions> 里挑 4 到 5 道围绕同一个技术主题的题，每道单独编号并顺口标明公司，只用半句大白话点一下卡点，不要写长篇教材解析。标题像普通牛友记的笔记名，6 到 18 字直接写主题+范围（如「RAG混合检索高频面试题」「Agent工具调用常考题」「大厂Agent一面常考题」），严禁「XX这块，专抠这几个坑」「最近几场都在问这几个坑」「一般怎么深挖」这类逗号腔。' },
   view: { min: 160, max: 600, numbered: 0, rule: '随手观点（180 到 400 字）：只聊一个从 <site_questions> 真题里看到的具体细节或准备误区，顺口带出 2 道真题，敢给一句实在判断，口语有毛边，不写排比和金句总结，说完直接停。' },
   ask: { min: 60, max: 400, numbered: 0, rule: '极短随手动态（70 到 160 字）：抛一个具体的求职或项目取舍纠结（比如项目做到哪步不算玩具、八股和项目怎么分时间），3 到 4 句大白话，带一句自己的倾向，说完就停，不铺垫身份也不硬问大家怎么看。' },
 };
@@ -447,7 +448,7 @@ async function dataArticle(state: ArticleState, deps: ArticleDeps, ctx: { live: 
 
 export function dataRejection(article: GeneratedArticle, bundle: DataBundle, options: { form?: DataForm; recent?: RecentPost[] } = {}): string | undefined {
   const { title, body } = article, form = options.form ? DATA_FORMS[options.form] : undefined;
-  if (title.length > 30 || /统计|数据|分析|总结|汇总|干货|速看|收藏|备考题单/u.test(title)) return 'title';
+  if (title.length > 30 || /统计|数据|分析|总结|汇总|干货|速看|收藏|备考题单/u.test(title) || AI_TITLE_CLICHE.test(title)) return 'title';
   if (body.length < (form?.min ?? 60) || body.length > (form?.max ?? 2500)) return 'length';
   if (form && (body.match(/^\s*(?:\d+|[一二三四五六七八九十]+)\s*[.、．:：)）]/gmu) ?? []).length < form.numbered) return 'layout';
   if (STOCK.test(body)) return 'stock-phrase';

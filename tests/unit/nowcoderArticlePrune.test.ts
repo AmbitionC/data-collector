@@ -31,6 +31,7 @@ describe('nowcoder articles prune audit', () => {
     await mkdir(dir, { recursive: true });
     await seed(dir, 'article-111111111111', '1001', 20);
     await seed(dir, 'article-222222222222', '1002', 25);
+    await seed(dir, 'article-777777777777', '1007', 35);  // oldest even with higher views
     await seed(dir, 'article-333333333333', '1003', 5);   // too recent
     await seed(dir, 'article-444444444444', '1004', 30);  // has like
     await seed(dir, 'article-555555555555', '1005', 30);  // already deleted remotely
@@ -39,18 +40,19 @@ describe('nowcoder articles prune audit', () => {
     const metrics: Record<string, { exists: boolean; views: number; likes: number; comments: number }> = {
       '1001': { exists: true, views: 180, likes: 0, comments: 0 },
       '1002': { exists: true, views: 120, likes: 0, comments: 0 },
+      '1007': { exists: true, views: 240, likes: 0, comments: 0 },
       '1003': { exists: true, views: 90, likes: 0, comments: 0 },
       '1004': { exists: true, views: 150, likes: 1, comments: 0 },
       '1005': { exists: false, views: 0, likes: 0, comments: 0 },
     };
     const report = await auditPruneCandidates({
-      configDir: root, minAgeDays: 14, maxViews: 300, maxLikes: 0, maxComments: 0, limit: 1, markGone: true,
+      configDir: root, minAgeDays: 14, maxViews: 300, maxLikes: 0, maxComments: 0, limit: 2, markGone: true,
       now: () => NOW, fetchDetail: async id => metrics[id]!,
     });
-    expect(report.scanned).toBe(5);
-    expect(report.alive).toBe(4);
-    expect(report.totalMatching).toBe(2);
-    expect(report.candidates.map(c => c.id)).toEqual(['article-222222222222']);
+    expect(report.scanned).toBe(6);
+    expect(report.alive).toBe(5);
+    expect(report.totalMatching).toBe(3);
+    expect(report.candidates.map(c => c.id)).toEqual(['article-777777777777', 'article-222222222222']);
     expect(report.alreadyGone).toMatchObject([{ id: 'article-555555555555', marked: true }]);
     const marked = JSON.parse(await readFile(join(dir, 'article-555555555555.json'), 'utf8'));
     expect(marked.prunedAt).toBe(new Date(NOW).toISOString());

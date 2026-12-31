@@ -2,10 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
-import { commentRoutePath, readCommentRoute } from '../../packages/bridge/src/operations/commentRoute.js';
+import { commentAccountsPath, commentRoutePath, readCommentAccounts, readCommentRoute, writeCommentRoute } from '../../packages/bridge/src/operations/commentRoute.js';
 import { NowcoderPublishingControl } from '../../packages/bridge/src/operations/publishingControl.js';
 import { NowcoderOperationsActivity } from '../../packages/bridge/src/operations/activity.js';
-import { initialState, leadBudgetClosed } from '../../packages/bridge/src/operations/autopilot.js';
+import { initialState, leadBudgetClosed, pickCommentAccount } from '../../packages/bridge/src/operations/autopilot.js';
 import { postHoldUntil, readPostHold } from '../../packages/bridge/src/operations/postSpacing.js';
 import { createTemporaryDirectoryTracker } from '../helpers/temp.js';
 
@@ -71,6 +71,38 @@ it('does not hold Edge comments around Chrome posts when comments.route.json bin
   expect(await readPostHold(root, duringSlot)).toBeNull();
   await writeFile(routeFile, JSON.stringify({ browser: 'chrome', accountId: '544222414', since: '2026-12-30T14:00:00.000Z' }));
   expect(await readPostHold(root, duringSlot)).not.toBeNull();
+});
+
+it('alternates dual comment accounts fairly, skips held Chrome post slots for Edge, and locks to active verification', async () => {
+  const root = await dirs.create('dual-accounts-');
+  const edge = { browser: 'edge' as const, accountId: '154061340', since: '2026-12-26T07:42:10.359Z' };
+  const chrome = { browser: 'chrome' as const, accountId: '544222414', since: '2026-11-25T15:01:47.000Z' };
+  await mkdir(dirname(commentAccountsPath(root)), { recursive: true });
+  await writeFile(commentAccountsPath(root), JSON.stringify([edge, chrome]));
+  expect(readCommentAccounts(root)).toEqual([edge, chrome]);
+  await writeCommentRoute(root, chrome);
+  expect(readCommentRoute(root)).toEqual(chrome);
+
+  const now = Date.parse('2026-12-31T14:00:00+08:00');
+  const states: Record<string, ReturnType<typeof initialState>> = {
+    '154061340': { ...initialState(), lastAttemptAt: '2026-12-31T05:00:00.000Z' },
+    '544222414': { ...initialState(), lastAttemptAt: '2026-12-31T04:00:00.000Z' },
+  };
+  // Chrome attempted earlier, so Chrome goes first when unheld.
+  const first = await pickCommentAccount([edge, chrome], now, { loadState: async a => states[a.accountId]! });
+  expect(first).toMatchObject({ due: true, account: chrome });
+  // When Chrome is in its post hold, Edge runs instead.
+  const held = await pickCommentAccount([edge, chrome], now, {
+    loadState: async a => states[a.accountId]!,
+    postHoldFor: async id => id === '544222414' ? now + 300_000 : null,
+  });
+  expect(held).toMatchObject({ due: true, account: edge });
+  // Active verification pins scheduling to the paused account.
+  const locked = await pickCommentAccount([edge, chrome], now, {
+    loadState: async a => states[a.accountId]!,
+    verificationAccountId: '154061340',
+  });
+  expect(locked).toMatchObject({ due: true, account: edge });
 });
 
 it('routes only confirmed Edge comments to the collector and only Chrome comments to the article socket', async () => {

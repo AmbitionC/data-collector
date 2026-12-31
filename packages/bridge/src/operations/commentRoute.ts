@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdir } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { z } from 'zod';
 import { browserFamilySchema, nowcoderAccountIdSchema, type ArticleResult, type NowcoderAccountIdentity } from '@data-collector/shared';
+import { atomicWriteText } from '../library/writer.js';
 import { HttpError } from '../server/http.js';
 
 /** A missing assignment selects the collector for reads, but never proves its logged-in owner. */
@@ -18,12 +20,26 @@ export interface VerifiedCommentRoute {
   current(actualSocket?: object): boolean;
 }
 export const commentRoutePath = (configDir: string) => join(configDir, 'nowcoder-autopilot', 'comments.route.json');
+export const commentAccountsPath = (configDir: string) => join(configDir, 'nowcoder-autopilot', 'comments.accounts.json');
 /** A missing file is the default collector account; anything unreadable stops comments rather than picking an account. */
 export function readCommentRoute(configDir: string): CommentRoute | undefined {
   let raw: string;
   try { raw = readFileSync(commentRoutePath(configDir), 'utf8'); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw new HttpError(409, 'COMMENT_ROUTE_INVALID', '评论账号设置无法读取，已停止评论'); }
   try { return schema.parse(JSON.parse(raw)); } catch { throw new HttpError(409, 'COMMENT_ROUTE_INVALID', '评论账号设置格式无效，已停止评论'); }
+}
+const accountsSchema = z.array(schema).min(1).max(4).refine(list => new Set(list.map(r => r.accountId)).size === list.length, '重复的评论账号');
+/** Optional multi-account comment pool (`comments.accounts.json`). Absent means single-account `comments.route.json`. */
+export function readCommentAccounts(configDir: string): CommentRoute[] | undefined {
+  let raw: string;
+  try { raw = readFileSync(commentAccountsPath(configDir), 'utf8'); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw new HttpError(409, 'COMMENT_ROUTE_INVALID', '多账号评论配置无法读取，已停止评论'); }
+  try { return accountsSchema.parse(JSON.parse(raw)); } catch { throw new HttpError(409, 'COMMENT_ROUTE_INVALID', '多账号评论配置格式无效，已停止评论'); }
+}
+export async function writeCommentRoute(configDir: string, route: CommentRoute): Promise<void> {
+  const checked = schema.parse(route), path = commentRoutePath(configDir);
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+  await atomicWriteText(dirname(path), path, `${JSON.stringify(checked)}\n`);
 }
 
 export const commentChannel = (route?: CommentRoute) => route?.browser === 'chrome' ? 'articles' : 'collector';

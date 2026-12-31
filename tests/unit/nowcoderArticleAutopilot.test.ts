@@ -172,7 +172,7 @@ describe('anti-template (2026-12-09 owner: posts all looked the same)', () => {
     remember(state, 'interview', post('字节一面', '第一段甲\n\n中间内容不同\n\n结尾甲不一样\n\n#面经# #Agent面经# #后端面试#'));
     expect(repetition(post('腾讯一面', '第一段乙\n\n另一场题目\n\n结尾乙也不一样\n\n#面经# #Agent面经# #后端面试#'), state.recent!)).toBeUndefined();
     const roundupBody = `翻了自己维护的agent-journey.cn近期几场大厂一面，问到RAG和重试的追问很集中。\n\n${Array.from({ length: 8 }, (_, i) => `${i + 1}. 字节一面：关于上下文压缩和工具超时兜底第${i + 1}问怎么处理？这里重点分清重试边界。`).join('\n\n')}\n\n#面经# #Agent面经#`;
-    expect(topicRoundupRejection(post('最近几场大厂Agent一面都在追问这几道', roundupBody), { domain: true })).toBeUndefined();
+    expect(topicRoundupRejection(post('字节美团快手Agent一面高频题', roundupBody), { domain: true })).toBeUndefined();
     const bundle = { lines: [], numbers: new Set<string>() };
     expect(dataRejection(post('最近 Agent 面经里追问最狠的几道', `开头一句\n\n1. 题一\n\n2. 题二\n\n${'说明。'.repeat(200)}`), bundle, { form: 'list' })).toBe('layout');
     expect(dataRejection(post('大家怎么选', `我维护面经站，看了不少真实面经。\n\n${'选项。'.repeat(40)}`), bundle, { form: 'ask' })).toBe('stock-phrase');
@@ -313,5 +313,10 @@ describe('央国企 posts (2026-12-14 owner: reach the 国央企 audience alread
       body: `原帖发布于 2026 年 4 月 8 日，以下为原记录的 14 组问题。\n\n1. Netty 多路复用？\n\n${'补充一些具体场景与追问细节。'.repeat(20)}`,
       notes: '',
     }, 'Kuaishou')).toBe('invented-experience');
+    const cleanListBody = '1. 字节一面：RRF 融合时分母常数 k 怎么选？为什么不能直接把向量相似度和 BM25 原始分相加？很多同学卡在量纲和排序鲁棒性上。\n\n2. 美团一面：向量召回和 BM25 两路结果怎么对齐分数区间，不同模型换掉后阈值要不要重调？\n\n3. 阿里一面：引入交叉编码器重排模型后耗时太高，线上怎么在不明显掉效果的前提下把延迟压下来？\n\n4. 腾讯一面：长文档切片长度和重叠度怎么定，才能避免把表格、代码块或前后文因果截断？\n\n5. 京东一面：知识库持续增量更新以后，怎么靠评测集发现旧问题的召回率悄悄退化了？\n\n6. 快手一面：多租户业务里的权限过滤应该放在向量检索召回前，还是召回后再做过滤？\n\n#RAG# #Agent面经#';
+    const emptyBundle = { lines: [], numbers: new Set(['1', '2', '3', '4', '5', '6', '25']) };
+    expect(dataRejection({ decision: 'write', title: 'RAG混合检索这块，一面专抠这几个坑', body: cleanListBody, notes: '' }, emptyBundle, { form: 'list' })).toBe('title');
+    expect(topicRoundupRejection({ decision: 'write', title: '最近几场Agent面经都在问这几个坑', body: cleanListBody, notes: '' })).toBe('title');
+    expect(dataRejection({ decision: 'write', title: 'RAG混合检索高频面试题', body: cleanListBody, notes: '' }, emptyBundle, { form: 'list' })).toBeUndefined();
   });
 });

@@ -21,10 +21,9 @@ export function postHoldUntil(now: number, posts: PostRecord): number | null {
   return null;
 }
 
-/** Undefined hold when comments run on their own account. Unreadable post records throw, so nothing is sent blind. */
-export async function readPostHold(configDir: string, now: number): Promise<number | null> {
-  const route = readCommentRoute(configDir);
-  if (!route || route.accountId !== ARTICLE_POLICY.accountId) return null;
+/** Undefined hold when the account does not publish articles. Unreadable post records throw, so nothing is sent blind. */
+export async function readPostHoldForAccount(configDir: string, accountId: string | undefined, now: number): Promise<number | null> {
+  if (!accountId || accountId !== ARTICLE_POLICY.accountId) return null;
   const state = JSON.parse(await readFile(join(configDir, 'nowcoder-autopilot', 'articles.json'), 'utf8')) as { slots: Record<string, unknown> };
   const root = join(configDir, 'nowcoder-articles'), times: string[] = [];
   for (const name of await readdir(root)) {
@@ -34,4 +33,9 @@ export async function readPostHold(configDir: string, now: number): Promise<numb
   }
   const lastAttemptAt = times.sort().at(-1);
   return postHoldUntil(now, { settled: id => !!state.slots[id], ...(lastAttemptAt ? { lastAttemptAt } : {}) });
+}
+
+export async function readPostHold(configDir: string, now: number): Promise<number | null> {
+  const route = readCommentRoute(configDir);
+  return readPostHoldForAccount(configDir, route?.accountId, now);
 }

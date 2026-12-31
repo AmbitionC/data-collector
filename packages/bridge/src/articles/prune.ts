@@ -118,7 +118,7 @@ export async function auditPruneCandidates(options: PruneOptions): Promise<Prune
 
   const matching = alive
     .filter(c => c.ageDays >= minAgeDays && c.views <= maxViews && c.likes <= maxLikes && c.comments <= maxComments)
-    .sort((a, b) => a.views - b.views || a.createdAt.localeCompare(b.createdAt));
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.views - b.views);
 
   return {
     observedAt: new Date(nowMs).toISOString(),

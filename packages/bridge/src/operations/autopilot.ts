@@ -1,10 +1,11 @@
-import { readFile, readdir } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { draftJson, notifyUser, runJob } from '../autopilot/core.js';
+import { draftJson, notifyUser, runJob, withLock } from '../autopilot/core.js';
+import { atomicWriteText } from '../library/writer.js';
 import { siteContext, type SiteContext } from './siteContext.js';
 import { NOWCODER_DOMAIN, hasBrandMention, brandMentionCount, canonicalBrandOnly, brandMentionFrame, hasBrandDisclosure, hasBrandSolicitation } from './brandMention.js';
-import { readCommentRoute } from './commentRoute.js';
-import { readPostHold } from './postSpacing.js';
+import { matchesOwner, readCommentAccounts, readCommentRoute, writeCommentRoute, type CommentRoute } from './commentRoute.js';
+import { readPostHold, readPostHoldForAccount } from './postSpacing.js';
 import { fetchHotList } from './hotList.js';
 import { COMMENT_REVIEW_SCHEMA, COMMENT_SMELL_RULES, commentSmell, pickShape, reviewPrompt, type CommentReview, type CommentShape } from './humanVoice.js';
 
@@ -498,10 +499,87 @@ export async function handledOperationSources(configDir: string): Promise<Set<st
   return done;
 }
 
+export async function pickCommentAccount(
+  accounts: CommentRoute[],
+  now: number,
+  options: {
+    loadState: (account: CommentRoute, index: number) => Promise<AutopilotState>;
+    verificationAccountId?: string | null;
+    postHoldFor?: (accountId: string) => Promise<number | null>;
+  },
+): Promise<{ account: CommentRoute; index: number; state: AutopilotState; due: boolean; nextAt?: string }> {
+  const loaded = await Promise.all(accounts.map(async (account, index) => ({ account, index, state: await options.loadState(account, index) })));
+  if (options.verificationAccountId) {
+    const locked = loaded.find(item => item.account.accountId === options.verificationAccountId);
+    if (locked) {
+      const due = !locked.state.nextAt || now >= Date.parse(locked.state.nextAt);
+      return { ...locked, due, ...(due || !locked.state.nextAt ? {} : { nextAt: locked.state.nextAt }) };
+    }
+  }
+  const inflight = loaded.find(item => item.state.inflight !== null);
+  if (inflight) return { ...inflight, due: true };
+  const open = nextWindowOpen(now);
+  if (open !== null) {
+    return { ...loaded[0]!, due: false, nextAt: iso(open) };
+  }
+  // Least-recently-attempted account goes first so multiple accounts alternate naturally.
+  const ordered = [...loaded].sort((a, b) => (a.state.lastAttemptAt ?? '').localeCompare(b.state.lastAttemptAt ?? '') || a.index - b.index);
+  let earliest = Number.POSITIVE_INFINITY;
+  for (const item of ordered) {
+    if (item.state.nextAt && now < Date.parse(item.state.nextAt)) {
+      earliest = Math.min(earliest, Date.parse(item.state.nextAt));
+      continue;
+    }
+    const hold = await options.postHoldFor?.(item.account.accountId).catch(() => null);
+    if (hold) {
+      earliest = Math.min(earliest, hold);
+      continue;
+    }
+    return { ...item, due: true };
+  }
+  return { ...ordered[0]!, due: false, ...(Number.isFinite(earliest) ? { nextAt: iso(earliest) } : {}) };
+}
+
 export async function runAutopilot(input: { configDir: string; live: boolean; deps: Omit<AutopilotDeps, 'ownPostUrls' | 'draft' | 'notify' | 'now' | 'sleep' | 'readPacket' | 'leadMode'> & Partial<AutopilotDeps> }): Promise<TickResult> {
   const promotionAllowed = await readPromotionAllowed(input.configDir);
   const deps: AutopilotDeps = { ownPostUrls: () => ownArticleUrls(input.configDir), handledSourceIds: () => handledOperationSources(input.configDir), hotList: fetchHotList, leadMode: () => readLeadMode(input.configDir), promotionAllowed, postHold: now => readPostHold(input.configDir, now), leadSince: () => readCommentRoute(input.configDir)?.since, siteContext: packet => siteContext(join(input.configDir, 'nowcoder-autopilot'), `${packet.currentPost.title}\n${packet.currentPost.body}`), draft: prompt => codexDraft(prompt), review: prompt => codexReview(prompt), notify: notifyUser(input.configDir), now: Date.now,
     sleep: ms => new Promise(resolve => setTimeout(resolve, ms)), readPacket: async file => JSON.parse(await readFile(file, 'utf8')) as Record<string, unknown>, ...input.deps };
-  return runJob<AutopilotState, TickResult>({ configDir: input.configDir, name: input.live ? 'comments' : 'comments.dry-run', now: deps.now, initial: async () => initialState(),
-    tick: (state, save) => tick(state, deps, { live: input.live, saveState: save }), ...(input.live ? { watch: deps.notify } : {}) });
+  const accounts = input.live ? readCommentAccounts(input.configDir) : undefined;
+  if (!accounts || accounts.length <= 1) {
+    return runJob<AutopilotState, TickResult>({ configDir: input.configDir, name: input.live ? 'comments' : 'comments.dry-run', now: deps.now, initial: async () => initialState(),
+      tick: (state, save) => tick(state, deps, { live: input.live, saveState: save }), ...(input.live ? { watch: deps.notify } : {}) });
+  }
+  const root = join(input.configDir, 'nowcoder-autopilot');
+  await mkdir(root, { recursive: true, mode: 0o700 });
+  const statePathFor = (account: CommentRoute, index: number) => join(root, index === 0 ? 'comments.json' : `comments-${account.accountId}.json`);
+  const loadState = async (account: CommentRoute, index: number): Promise<AutopilotState> =>
+    readFile(statePathFor(account, index), 'utf8').then(raw => ({ ...initialState(), ...JSON.parse(raw) as AutopilotState }), (error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return initialState(); throw error; });
+  const result: TickResult = await withLock(join(root, 'comments.lock'), deps.now(), async () => {
+    const pub = await readFile(join(input.configDir, 'nowcoder-publishing.json'), 'utf8')
+      .then(raw => JSON.parse(raw) as { verification?: { channel?: string; accountId?: string } | null }, () => undefined);
+    const verificationAccountId = (pub?.verification && pub.verification.channel !== 'article' ? pub.verification.accountId : null) ?? null;
+    const picked = await pickCommentAccount(accounts, deps.now(), {
+      loadState,
+      verificationAccountId,
+      postHoldFor: accountId => readPostHoldForAccount(input.configDir, accountId, deps.now()),
+    });
+    if (!picked.due) return { outcome: 'not_due', ...(picked.nextAt ? { nextAt: picked.nextAt } : {}) };
+    const current = readCommentRoute(input.configDir);
+    if (!current || !matchesOwner(current, picked.account)) await writeCommentRoute(input.configDir, picked.account);
+    const path = statePathFor(picked.account, picked.index);
+    const accountDeps: AutopilotDeps = {
+      ...deps,
+      leadSince: () => picked.account.since,
+      postHold: now => readPostHoldForAccount(input.configDir, picked.account.accountId, now),
+    };
+    const res = await tick(picked.state, accountDeps, {
+      live: true,
+      saveState: next => atomicWriteText(root, path, `${JSON.stringify(next)}\n`),
+    }).catch((error: unknown): TickResult => ({ outcome: 'technical_failure', detail: error instanceof Error ? error.message : 'unknown' }));
+    return { ...res, account: `${picked.account.browser}:${picked.account.accountId}` };
+  }) ?? { outcome: 'already_running' };
+  if (!new Set(['not_due', 'already_running', 'waiting']).has(result.outcome)) {
+    await appendFile(join(root, 'comments.log.jsonl'), `${JSON.stringify({ at: new Date(deps.now()).toISOString(), ...result })}\n`, { mode: 0o600 });
+  }
+  return result;
 }
