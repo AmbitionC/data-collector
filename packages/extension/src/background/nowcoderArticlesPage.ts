@@ -175,7 +175,7 @@ export async function runNowcoderArticlePage(action: ArticlePageAction): Promise
     if (action.kind === 'article-delete') {
       const expectedUrl = detailUrl(action.postUrl);
       if (!expectedUrl || canonical(location.href) !== expectedUrl) return attention('SOURCE_MISMATCH', '当前详情地址不符，未执行删除');
-      const nodes = (selector: string) => [...document.querySelectorAll(selector)].filter(visible).filter(node => !node.closest('.comment-box,.subcomment-box,.comment-list,aside,nav,header,.nc-header'));
+      const nodes = (selector: string) => [...document.querySelectorAll(selector)].filter(visible).filter(node => !node.closest('.comment-box,.subcomment-box,.comment-list,aside,nav,.nc-header,.nc-nav-header-profile'));
       const authorIds = () => {
         const authors = nodes(document.querySelector('.main-user-top')
           ? '.main-user-top .user-nickname a[href*="/users/"]'
