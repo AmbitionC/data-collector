@@ -41,19 +41,19 @@ export const HELP_QUERIES = ['面试 怎么准备', '简历 求建议', '秋招 
 export type LeadMode = 'off' | 'shadow' | 'live';
 export const LEAD_POLICY = {
   defaultMode: 'shadow' as LeadMode, domain: NOWCODER_DOMAIN,
-  // 2026-12-31 user: restore agent-journey.cn at ~7% share, evenly spaced and simple enough to trigger reliably.
-  maxPerDay: 2, minGapMs: 8 * 3_600_000, normalsBetweenLeads: 4,
-  maxShareOf7Days: 0.075, minPublished7Days: 13, minLength: 20, maxLength: 80, maxClauseShare: 1, tailWindow: 0.25,
+  // 2027-01-01 user: keep agent-journey.cn promotion actually firing (~7-10% real share under 11% hard cap), evenly spaced on genuinely helpful posts.
+  maxPerDay: 2, minGapMs: 6 * 3_600_000, normalsBetweenLeads: 4,
+  maxShareOf7Days: 0.11, minPublished7Days: 9, minLength: 20, maxLength: 80, maxClauseShare: 1, tailWindow: 0.25,
 } as const;
 // 2026-11-10 user: widened so interview prep, review, resume and ordinary questions also count ("不然都引流不了").
 const LEAD_NEED = /求(助|建议|指点|指导|推荐|路线|资料|问|解答)|请教|想问|问一下|大家觉得|怎么(学|准备|复习|写|做|选|办|入门|提升)|如何(学|准备|复习|写|选|入门|提升)|学习路线|(转|入门|入行).{0,6}(agent|大模型|ai|开发)|做(什么|啥)项目|项目.{0,8}(推荐|建议|怎么做|做什么|选|写)|简历|有没有.{0,10}(资料|教程|路线|项目|推荐)|迷茫|焦虑|(选|走).{0,6}方向|准备.{0,6}(面试|秋招|春招|实习)|(面试|秋招|春招|实习).{0,6}(准备|攻略|建议)|该不该|值不值|能不能|有必要/iu;
 const INTERVIEW_TITLE = /面经|一面|二面|三面|终面|hr面|凉经|笔试|oc|offer|八股/iu;
 /** Why this post is not a lead opportunity; undefined when the author is asking for help that material could serve. */
 export function leadIneligibility(packet: Packet): string | undefined {
-  const { title, body } = packet.currentPost;
-  // Pure interview recaps stay link-free; a recap whose author asks something counts as help-seeking.
-  if (INTERVIEW_TITLE.test(title) && !LEAD_NEED.test(title) && !LEAD_NEED.test(body.slice(-600))) return 'interview-post';
-  if (!LEAD_NEED.test(`${title}\n${body.slice(0, 600)}`) && !LEAD_NEED.test(body.slice(-600))) return 'no-stated-need';
+  const { title, body } = packet.currentPost, sample = body.slice(0, 3000);
+  // Pure interview recaps stay link-free; a recap whose author asks for advice/help counts as help-seeking.
+  if (INTERVIEW_TITLE.test(title) && !LEAD_NEED.test(title) && !LEAD_NEED.test(sample)) return 'interview-post';
+  if (!LEAD_NEED.test(`${title}\n${sample}`) && !LEAD_NEED.test(body.slice(-600))) return 'no-stated-need';
   return undefined;
 }
 export interface LeadRecord { at: string; sourceId: string; replyUrl?: string }
@@ -159,6 +159,15 @@ export function packetSkipReason(packet: Packet): string | undefined {
   if (AD_POST.test(`${packet.currentPost.title}\n${packet.currentPost.body}`)) return 'ad-like-post';
   return undefined;
 }
+/** Help-seeking posts on Nowcoder often attach a resume/offer screenshot alongside clear text; allow text-only answers when text is substantial. */
+export function leadHelpSkipReason(packet: Packet): string | undefined {
+  if (packet.sourceConflict) return 'source-conflict';
+  if (packet.conversation.coverage.total === null || !packet.conversation.coverage.complete) return 'comment-coverage-incomplete';
+  if (packet.currentPost.body.trim().length < 50) return 'body-too-short';
+  if (packet.anchorOptions.length === 0) return 'no-anchor';
+  if (AD_POST.test(`${packet.currentPost.title}\n${packet.currentPost.body}`)) return 'ad-like-post';
+  return undefined;
+}
 
 /** Deterministic gate on model output. Comments never carry links after the 2026-11-03 marketing warning. */
 export function draftRejection(draft: Draft, packet: Packet, recent: RecentComment[], shape?: CommentShape): string | undefined {
@@ -240,8 +249,9 @@ export function buildPrompt(packet: Packet, recent: RecentComment[], withLead = 
   const own = recent.slice(-5).map(r => `- ${r.text.slice(0, 120)}`).join('\n') || '（无）';
   const grounding = withLead && site ? `\n<site_page title="${site.title}">\n${site.excerpt}\n</site_page>\n<site_stats>\n${site.stats.join('\n') || '（无）'}\n</site_stats>` : '';
   const mustReply = hot ? '\n这是今天全站热榜的帖子，必须回一句，decision 不能是 skip：接楼主的问题、情绪或某个具体细节，一句话就行；帖子有配图看不到时只就文字说。' : '';
+  const imageGuard = !hot && packet.currentPost.images.length > 0 ? '\n注意：原帖附有配图你看不到，只能针对正文文字和评论里明确写出的信息回答，绝不猜测或编造图片内容。' : '';
   const shapeBlock = shape ? `\n<shape>${shape.rule}</shape>` : '';
-  return `${DRAFT_RULES}${shapeBlock}${mustReply}${withLead && site ? LEAD_RULES : '\n输出里的 lead 一律为空串。'}${grounding}\n\n<title>${packet.currentPost.title}</title>\n<post>${packet.currentPost.body.slice(0, 6000)}</post>\n<comments>\n${comments}\n</comments>\n<anchors>\n${anchors}\n</anchors>\n<recent_own_comments_do_not_repeat_style>\n${own}\n</recent_own_comments_do_not_repeat_style>`;
+  return `${DRAFT_RULES}${shapeBlock}${mustReply}${imageGuard}${withLead && site ? LEAD_RULES : '\n输出里的 lead 一律为空串。'}${grounding}\n\n<title>${packet.currentPost.title}</title>\n<post>${packet.currentPost.body.slice(0, 6000)}</post>\n<comments>\n${comments}\n</comments>\n<anchors>\n${anchors}\n</anchors>\n<recent_own_comments_do_not_repeat_style>\n${own}\n</recent_own_comments_do_not_repeat_style>`;
 }
 
 /** 2026-11-30 user: people rarely end a comment with a full stop. Inner stops become commas, the last one goes. */
@@ -390,7 +400,10 @@ export async function tick(state: AutopilotState, deps: AutopilotDeps, options: 
       const result = await deps.readPacket(prep.resultPath);
       const packet = (result.prepared as Packet[] | undefined)?.[0], access = (result.items as Array<{ result?: { contentAccess?: string } }> | undefined)?.[0]?.result?.contentAccess;
       if (!packet) { await exclude('prepare-empty'); continue; }
-      const reason = candidate.hot ? hotSkipReason(packet) : access !== 'full' ? 'content-not-full' : packetSkipReason(packet);
+      const reason = candidate.hot ? hotSkipReason(packet)
+        : access !== 'full' ? 'content-not-full'
+        : (wantLead && isHelpTitle(candidate.title) && packet.currentPost.body.trim().length >= 50) ? leadHelpSkipReason(packet)
+        : packetSkipReason(packet);
       if (reason) { await exclude(reason); continue; }
       if (state.drafts.count >= COMMENT_POLICY.maxDraftsPerDay) return finish({ outcome: 'draft_budget_reached', skipped }, deps.now() + 3_600_000);
       state.drafts.count++; await saveState(state);

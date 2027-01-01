@@ -318,5 +318,23 @@ describe('央国企 posts (2026-12-14 owner: reach the 国央企 audience alread
     expect(dataRejection({ decision: 'write', title: 'RAG混合检索这块，一面专抠这几个坑', body: cleanListBody, notes: '' }, emptyBundle, { form: 'list' })).toBe('title');
     expect(topicRoundupRejection({ decision: 'write', title: '最近几场Agent面经都在问这几个坑', body: cleanListBody, notes: '' })).toBe('title');
     expect(dataRejection({ decision: 'write', title: 'RAG混合检索高频面试题', body: cleanListBody, notes: '' }, emptyBundle, { form: 'list' })).toBeUndefined();
+    expect(dataRejection({
+      decision: 'write',
+      title: 'RAG混合检索高频面试题',
+      body: `${cleanListBody.replace('\n\n#RAG#', '\n\n这组题的完整对比笔记也顺手归档在我自己维护的agent-journey.cn里了。\n\n#RAG#')}`,
+      notes: '',
+    }, emptyBundle, { form: 'list', domain: true })).toBeUndefined();
+    expect(dataRejection({
+      decision: 'write',
+      title: 'RAG混合检索高频面试题',
+      body: `${cleanListBody.replace('\n\n#RAG#', '\n\n这组题的完整对比笔记也顺手归档在我自己维护的agent-journey.cn里了。\n\n#RAG#')}`,
+      notes: '',
+    }, emptyBundle, { form: 'list', domain: false })).toBe('domain-present');
+    expect(dataRejection({
+      decision: 'write',
+      title: 'RAG混合检索高频面试题',
+      body: `${cleanListBody.replace('\n\n#RAG#', '\n\n这组题在agent-journey.cn上有整理。\n\n#RAG#')}`,
+      notes: '',
+    }, emptyBundle, { form: 'list', domain: true })).toBe('brand-disclosure');
   });
 });

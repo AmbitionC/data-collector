@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { COMMENT_SHAPES } from '../../packages/bridge/src/operations/humanVoice.js';
-import { casual, COMMENT_POLICY, LEAD_POLICY, isHelpTitle, draftRejection, initialState, leadBudgetClosed, leadIneligibility, leadRejection, nextWindowOpen, packetSkipReason, similarity, tick, type AutopilotDeps, type AutopilotState, type Draft, type Packet } from '../../packages/bridge/src/operations/autopilot.js';
+import { casual, COMMENT_POLICY, LEAD_POLICY, isHelpTitle, draftRejection, initialState, leadBudgetClosed, leadHelpSkipReason, leadIneligibility, leadRejection, nextWindowOpen, packetSkipReason, similarity, tick, type AutopilotDeps, type AutopilotState, type Draft, type Packet } from '../../packages/bridge/src/operations/autopilot.js';
 
 const NOW = Date.parse('2026-11-07T04:00:00.000Z'); // 12:00 Shanghai
 const packet = (over: Partial<Packet> = {}): Packet => ({ id: 'ops-aaaaaaaaaaaa', sourceId: 'aaaaaaaaaaaa', canonicalUrl: 'https://www.nowcoder.com/discuss/1', sourceConflict: false, anchorOptions: ['RAG 怎么评测'],
@@ -284,6 +284,33 @@ describe('need-gated lead experiment', () => {
   it('puts help-seeking posts first', () => {
     expect(isHelpTitle('Java后端开发如何转AI应用开发，求建议')).toBe(true);
     expect(isHelpTitle('字节 Agent 一面面经')).toBe(false);
+  });
+  it('allows text-rich help-seeking posts with screenshots on lead turns with a no-image-guessing prompt guard', async () => {
+    const askWithImage = packet({
+      currentPost: {
+        title: '双非后端转 Agent 简历求建议',
+        body: '目前只有两个常规 Java 业务项目，想转 AI Agent 方向不知道怎么补充项目经历和准备一面八股，附上简历截图，求大佬给点实在建议',
+        images: ['https://example.com/resume.png'],
+      },
+    });
+    expect(packetSkipReason(askWithImage)).toBe('post-has-images');
+    expect(leadHelpSkipReason(askWithImage)).toBeUndefined();
+    const prompts: string[] = [];
+    const h = harness({
+      leadMode: async () => 'live',
+      promotionAllowed: true,
+      siteContext: async () => ({ title: '后端转 Agent 路线', excerpt: '先补工具调用与评测闭环', stats: [] }),
+      readPacket: async path => path === 'search'
+        ? { candidates: [{ sourceId: 'aaaaaaaaaaaa', url: 'https://www.nowcoder.com/discuss/1', title: askWithImage.currentPost.title }] }
+        : { prepared: [askWithImage], items: [{ result: { contentAccess: 'full' } }] },
+      draft: async prompt => { prompts.push(prompt); return { draft: { ...good, lead } }; },
+    });
+    const state = seeded(10);
+    state.nextKind = 'lead';
+    const result = await run(state, h.deps);
+    expect(result.outcome).toBe('published');
+    expect(result.lead).toEqual({ status: 'live', text: lead });
+    expect(prompts[0]).toContain('绝不猜测或编造图片内容');
   });
   it('never asks for a lead on ordinary posts or when switched off', async () => {
     const prompts: string[] = [];

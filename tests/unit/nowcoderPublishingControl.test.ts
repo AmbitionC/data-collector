@@ -175,16 +175,16 @@ async function sameAccount(history: ReturnType<typeof sample>[]) {
   return new NowcoderPublishingControl(path, async () => history, { now: () => base, commentRoute: () => route, articleAccountId: accountId });
 }
 it.each(['article', 'comment'] as const)('rechecks one shared seven-day cap after a %s takes the last slot', async channel => {
-  const history = Array.from({ length: 36 }, (_, i) => sample(i, i < 2, i % 5 ? 'comment' : 'article'));
+  const history = Array.from({ length: 26 }, (_, i) => sample(i, i < 2, i % 5 ? 'comment' : 'article'));
   const control = await sameAccount(history);
-  // 3/37 exceeds 8%, while 3/38 fits within 8%.
-  expect((await control.status()).domainBudget).toMatchObject({ counted: 36, withDomain: 2, allowNext: false });
-  history.push(sample(36));
-  expect((await control.recoverySnapshot()).publishing.domainBudget).toMatchObject({ counted: 37, withDomain: 2, allowNext: true });
+  // 3/27 exceeds 11%, while 3/28 fits within 11%.
+  expect((await control.status()).domainBudget).toMatchObject({ counted: 26, withDomain: 2, allowNext: false });
+  history.push(sample(26));
+  expect((await control.recoverySnapshot()).publishing.domainBudget).toMatchObject({ counted: 27, withDomain: 2, allowNext: true });
   await expect(control.assertArticleCapacity(true, accountId)).resolves.toBeUndefined();
   await expect(control.assertCapacity(1, false, true)).resolves.toBeUndefined();
-  history.push(sample(37, true, channel, 'dispatching'));
-  expect((await control.articleStatus()).domainBudget).toEqual({ days: 7, maxPercent: 8, counted: 38, withDomain: 3, unconfirmedWithDomain: 1, allowNext: false });
+  history.push(sample(27, true, channel, 'dispatching'));
+  expect((await control.articleStatus()).domainBudget).toEqual({ days: 7, maxPercent: 11, counted: 28, withDomain: 3, unconfirmedWithDomain: 1, allowNext: false });
   await expect(control.assertArticleCapacity(true, accountId)).rejects.toMatchObject({ code: 'PUBLISH_DOMAIN_SHARE' });
   await expect(control.assertCapacity(1, false, true)).rejects.toMatchObject({ code: 'PUBLISH_DOMAIN_SHARE' });
   await expect(control.assertCapacity()).resolves.toBeUndefined();

@@ -5,7 +5,7 @@
 > **双账号评论运行（2026-12-31 确认）**：Edge（`154061340` 小陈的小木屋）与 Chrome（`544222414` 妙脆角猫正在思考中）均通过 [comments.accounts.json](../../../../../../.data-collector/nowcoder-autopilot/comments.accounts.json) 纳入同一个 `nowcoder-comments` 运行器单锁交替运行（`agy:gemini-4-neon-high`，备 `medium`）：
 > - 双号共享 `nowcoder-operations/` 历史与 `handledOperationSources()`，入队和起草前自动剔除已回复/已跳过帖，绝不对同一帖重复评论，也不评论自家帖；
 > - Chrome 在 AM/PM 发帖窗口自动让路，期间 Edge 照常评论；
-> - 单号独立核算 ~7% `agent-journey.cn` 7 天引流预算（Bridge 8% 硬上限，每单号隔 ≥8h 且 ≥4 条普通评），本机日上限 24 条 / 每小时 2 条 / 最小间隔 2 分钟；遇验证码自动锁在触发账号等待恢复，不切号绕过。
+> - 单号独立核算 ~7–10% `agent-journey.cn` 7 天引流预算（Bridge 11% 硬上限，每单号隔 ≥6h、≥4 条普通评、近 7 天 ≥9 条已发评论；带图但正文清晰 ≥50 字的求助帖在引流回合允许仅就文字回答，绝不猜图），本机日上限 24 条 / 每小时 2 条 / 最小间隔 2 分钟；遇验证码自动锁在触发账号等待恢复，不切号绕过。
 
 先读真实讨论，再决定说什么。不要预设「幽默」「共情」「建议」人设，也不要沿用旧版 20–90 字、160 字上限或两句话模板。经验依据见 [nowcoder-comment-evidence.md](nowcoder-comment-evidence.md)；它是可更新的观察，不是话术库。
 

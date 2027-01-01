@@ -21,8 +21,8 @@ export const nowcoderVerificationPauseSchema = z.object({
   allChannels: z.literal(true).optional(),
 }).strict();
 export type NowcoderVerificationPause = z.infer<typeof nowcoderVerificationPauseSchema>;
-// 8% hard 7-day ceiling accommodates ~7% on both channels: 1/14 (7.14%) for a 2-post/day article account and ~7/105 for comments.
-export const NOWCODER_DOMAIN_POLICY = { days: 7, maxPercent: 8 } as const;
+// 11% hard 7-day ceiling targets ~7-10% actual share on both channels without deadlocking cold-start accounts or conservative manual reservations.
+export const NOWCODER_DOMAIN_POLICY = { days: 7, maxPercent: 11 } as const;
 const domainBudgetSchema = z.object({
   days: z.literal(NOWCODER_DOMAIN_POLICY.days), maxPercent: z.literal(NOWCODER_DOMAIN_POLICY.maxPercent),
   counted: z.number().int().nonnegative(), withDomain: z.number().int().nonnegative(),

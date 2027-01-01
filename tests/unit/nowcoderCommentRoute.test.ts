@@ -42,10 +42,10 @@ it('never journals a comment when the logged-in account is not the assigned one'
 it('counts only the assigned account when deciding on a link', () => {
   const now = Date.parse('2026-11-27T04:00:00Z'), since = '2026-11-26T00:00:00.000Z', at = (h: number) => new Date(now - h * 3_600_000).toISOString();
   const old = Array.from({ length: 20 }, (_, i) => at(60 + i));
-  const state = { ...initialState(), published: [...old, ...Array.from({ length: 13 }, (_, i) => at(i + 1))], leads: old.map(a => ({ at: a, sourceId: 'x' })) };
+  const state = { ...initialState(), published: [...old, ...Array.from({ length: 9 }, (_, i) => at(i + 1))], leads: old.map(a => ({ at: a, sourceId: 'x' })) };
   expect(leadBudgetClosed(state, now)).toBe('weekly-share');
   expect(leadBudgetClosed(state, now, since)).toBeUndefined();
-  expect(leadBudgetClosed({ ...state, published: state.published.slice(0, 32) }, now, since)).toBe('too-few-comments');
+  expect(leadBudgetClosed({ ...state, published: state.published.slice(0, 28) }, now, since)).toBe('too-few-comments');
 });
 
 it('gives the hour around a post to the post', () => {

@@ -227,7 +227,7 @@ export async function articleTick(state: ArticleState, deps: ArticleDeps, option
     if (result.outcome !== 'no_soe_source') return result;
   }
   // 2026-11-11 user: at least half the posts in hot-list style. The evening slot writes a data post.
-  if (deps.dataBundle && (deps.kind === 'data' || (deps.kind !== 'interview' && slot?.slot === 'pm'))) return dataArticle(state, deps, { live, save, slot });
+  if (deps.dataBundle && (deps.kind === 'data' || (deps.kind !== 'interview' && slot?.slot === 'pm'))) return dataArticle(state, deps, { live, save, slot, allowDomain });
   // 2026-12-31 owner: simple, generalized ~7% domain trigger (never back-to-back across any post) + multi-style rotation.
   const recent = state.recent ?? [], domain = allowDomain && !recent.at(-1)?.domain && !recent.filter(p => p.kind === 'interview').at(-1)?.domain, guide = await styleGuide();
   let style: InterviewStyle = deps.interviewStyle ?? nextInterviewStyle(state.interviewStyles?.at(-1));
@@ -269,7 +269,7 @@ export const DATA_RULES = `你在牛客随手发一篇求职或技术备考相�
 - 严禁公众号模板：不写排比反问、不写「风向变了」「多一个名词多一个雷」这类押韵金句收尾、不写「大家怎么看」「评论区聊聊」、不在句尾放 😂。
 - 标题平铺直叙、6 到 20 字，像牛客热帖随手起的名字（如「AI写的项目就没含金量了吗」「短链项目还留不留」「后端转Agent日常实习求助」「RAG混合检索高频面试题」），严禁「XX这块，专抠这几个坑」「最近几场都在问这几个坑」「一般怎么深挖」「避坑」及营销词（统计、数据、分析、总结、汇总、干货、速看、建议收藏）。
 - 正文口语自然、带一点生活化毛边，中英文间不刻意加空格，不用「」引号和 Markdown 符号（如 ## 标题、**加粗**），段落之间空一行；最后单独一行附 2 到 3 个精准话题标签（如 #校招# #实习# #后端面试#）。
-- 正文和标题都不出现任何网址、品牌或域名，不推销网站，不和 <recent_titles> 重复。${ARTICLE_SMELL_RULES}`;
+- 不推销网站，不和 <recent_titles> 重复。${ARTICLE_SMELL_RULES}`;
 
 /** Shared cross-platform writing skill (Nowcoder + Xiaohongshu), read live so updates take effect immediately. */
 const SHARED_SKILL_DIR = new URL('../../../../.codex/skills/interview-ops-writing/', import.meta.url);
@@ -427,7 +427,7 @@ export function extractQuestions(markdown: string): { title: string; questions: 
   return { title, questions };
 }
 
-async function dataArticle(state: ArticleState, deps: ArticleDeps, ctx: { live: boolean; save(state: ArticleState): Promise<void>; slot: ReturnType<typeof currentSlot> }): Promise<Record<string, unknown>> {
+async function dataArticle(state: ArticleState, deps: ArticleDeps, ctx: { live: boolean; save(state: ArticleState): Promise<void>; slot: ReturnType<typeof currentSlot>; allowDomain: boolean }): Promise<Record<string, unknown>> {
   const bundle = await deps.dataBundle!(), samples = deps.hotSamples ? await deps.hotSamples().catch(() => []) : [];
   const interviews = deps.siteInterviews ? await deps.siteInterviews().catch(() => [] as string[]) : [];
   const questions = deps.siteQuestions ? await deps.siteQuestions().catch(() => [] as string[]) : [];
@@ -435,18 +435,19 @@ async function dataArticle(state: ArticleState, deps: ArticleDeps, ctx: { live: 
   let form = nextForm(state.dataForms); if (form !== 'ask' && questions.length < 6) form = 'ask';
   const budget = { drafts: ARTICLE_POLICY.draftsPerTick, until: deps.now() + ARTICLE_POLICY.tickBudgetMs };
   const recentPosts = state.recent ?? [], guide = await styleGuide();
+  const dataDomain = form === 'list' && ctx.allowDomain && !recentPosts.at(-1)?.domain;
   const hot = samples.map(p => `【${p.title}】热度 ${p.hot}，浏览 ${p.views ?? '?'}，评论 ${p.comments ?? '?'}，${p.length} 字\n开头：${p.excerpt}`);
   const recent = (state.dataTitles ?? []).slice(-10);
-  const prompt = `${DATA_RULES}\n\n<form>\n${DATA_FORMS[form].rule}\n</form>${recentBlock(recentPosts, 'data')}${guide}\n\n<site_questions>\n${questions.join('\n') || '（无）'}\n</site_questions>\n<stats>\n${bundle.lines.join('\n')}\n</stats>\n<hot_posts>\n${hot.join('\n\n')}\n</hot_posts>\n<site_interviews>\n${interviews.join('\n')}\n</site_interviews>\n<recent_titles>\n${recent.join('\n') || '（无）'}\n</recent_titles>`;
+  const prompt = `${DATA_RULES}${dataDomain ? DOMAIN_ON : DOMAIN_OFF}\n\n<form>\n${DATA_FORMS[form].rule}\n</form>${recentBlock(recentPosts, 'data')}${guide}\n\n<site_questions>\n${questions.join('\n') || '（无）'}\n</site_questions>\n<stats>\n${bundle.lines.join('\n')}\n</stats>\n<hot_posts>\n${hot.join('\n\n')}\n</hot_posts>\n<site_interviews>\n${interviews.join('\n')}\n</site_interviews>\n<recent_titles>\n${recent.join('\n') || '（无）'}\n</recent_titles>`;
   // Numbers that appear in real site interview titles and questions (dates, rounds, sizes) are allowed when quoted from them.
   const allowed = { ...bundle, numbers: new Set([...bundle.numbers, ...[...interviews, ...questions].flatMap(line => line.match(/\d+(?:\.\d+)?%?/gu) ?? [])]) };
-  const { generated, reason } = await draft(deps, prompt, guide, budget, article => dataRejection(article, allowed, { form, recent: recentPosts })), article = generated?.value;
+  const { generated, reason } = await draft(deps, prompt, guide, budget, article => dataRejection(article, allowed, { form, recent: recentPosts, domain: dataDomain })), article = generated?.value;
   if (reason || !generated || !article) return { outcome: 'no_article', form, skipped: [{ url: 'data-post', reason: reason ?? 'no-draft', ...(ctx.live || !article ? {} : { excerpt: article.body.slice(0, 400) }) }] };
   const sent = await publishDraft(state, deps, ctx, article, generated.usage, [], { provenance: 'personal', source: 'https://www.agent-journey.cn/interview', onSent: () => { state.dataTitles = [...(state.dataTitles ?? []), article.title].slice(-20); remember(state, 'data', article, form); } });
   return { ...sent, form };
 }
 
-export function dataRejection(article: GeneratedArticle, bundle: DataBundle, options: { form?: DataForm; recent?: RecentPost[] } = {}): string | undefined {
+export function dataRejection(article: GeneratedArticle, bundle: DataBundle, options: { form?: DataForm; recent?: RecentPost[]; domain?: boolean } = {}): string | undefined {
   const { title, body } = article, form = options.form ? DATA_FORMS[options.form] : undefined;
   if (title.length > 30 || /统计|数据|分析|总结|汇总|干货|速看|收藏|备考题单/u.test(title) || AI_TITLE_CLICHE.test(title)) return 'title';
   if (body.length < (form?.min ?? 60) || body.length > (form?.max ?? 2500)) return 'length';
@@ -455,7 +456,18 @@ export function dataRejection(article: GeneratedArticle, bundle: DataBundle, opt
   const smell = articleSmell(body); if (smell) return smell;
   const repeated = repetition(article, options.recent ?? []); if (repeated) return repeated;
   if (/https?:|www\.|注册|会员|扫码|私信|加群/iu.test(body)) return 'promotion';
-  if (mentionsSite(article) || /\.(?:cn|com)\b/iu.test(`${title}\n${body}`)) return 'domain-present';
+  if (options.domain === true) {
+    if (brandMentionCount(title + '\n' + body) > 1) return 'domain-repeated';
+    if (!canonicalBrandOnly(title + '\n' + body)) return 'brand-format';
+    if (mentionsSite(article)) {
+      if (!hasBrandDisclosure(title + '\n' + body)) return 'brand-disclosure';
+      if (hasBrandSolicitation(title + '\n' + body)) return 'brand-solicitation';
+    }
+    const stripped = `${title}\n${body}`.replaceAll(NOWCODER_DOMAIN, '');
+    if (/\.(?:cn|com)\b/iu.test(stripped)) return 'domain-present';
+  } else {
+    if (mentionsSite(article) || /\.(?:cn|com)\b/iu.test(`${title}\n${body}`)) return 'domain-present';
+  }
   if (SELF_REFERENCE.test(`${title}\n${body}`)) return 'mentions-hot-list';
   if (/我(之前|当时|去年|也)?(面过|面了|当过面试官|作为面试官|拿到.{0,4}offer|在.{1,8}(工作|实习))/u.test(body)) return 'invented-experience';
   if (unbackedNumbers(`${title}\n${body}`, bundle.numbers).length) return 'unbacked-number';
