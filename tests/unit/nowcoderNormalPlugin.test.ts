@@ -3,9 +3,9 @@ import {mkdtemp} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 // @ts-expect-error isolated ESM CLI
-import {createNormalPluginAdapter,exactSingleRoundGroups,exactLedgerGroups} from '../../scripts/nowcoder-normal-plugin.mjs';
+import {createNormalPluginAdapter,exactSingleRoundGroups,exactLedgerGroups,exactCapturedOrderedGroups} from '../../scripts/nowcoder-normal-plugin.mjs';
 // @ts-expect-error isolated ESM CLI
-import {runReviewTick,hashText} from '../../scripts/nowcoder-review-queue.mjs';
+import {runReviewTick,hashText,validateCandidate,legacyReservations} from '../../scripts/nowcoder-review-queue.mjs';
 const time=Date.parse('2026-12-29T03:15:00Z'), now=()=>time;
 const edge={browser:'edge',accountId:'154061340',since:'2026-12-26T07:42:10.359Z'};
 const chrome={browser:'chrome',accountId:'544222414',since:'2026-11-25T15:01:47.000Z'};
@@ -22,7 +22,9 @@ function fixture(fault:string){
  const set=(p:string,x:any)=>files.set(p,Buffer.from(JSON.stringify(x)));
  set(route,edge);
  set(source,{document:{source:'nowcoder',canonicalUrl:url,title,text:body,author:fault==='own-source'?'edge fixture':'external fixture',images:[],sourceMetadata:fault==='missing-author-uid'?{}:{authorUid:['own-source','renamed-own-source'].includes(fault)?edge.accountId:'777777',authorUidEvidence:'visible_main_post_profile_anchor'}}});
- const context={sourceUrl:url,readAt:new Date(time).toISOString(),post:{title,body,images:[]},comments:fault==='nonzero-comments'?[{text:'已有评论'}]:[],coverage:{complete:true,hasMore:false,total:fault==='nonzero-comments'?1:0,observed:fault==='nonzero-comments'?1:0,limitations:[]}};
+ const hasComments=['nonzero-comments','known-own-reply','known-own-text','own-name-visible','incomplete-comments','comment-images','missing-ledger'].includes(fault);
+ const replyUrl='https://www.nowcoder.com/discuss/comment/123';
+ const context={sourceUrl:url,readAt:new Date(time).toISOString(),post:{title,body,images:[]},comments:hasComments?[{url:replyUrl,parentUrl:null,text:fault==='own-name-visible'?'edge fixture 也回复过了':'已有评论讨论缓存',images:fault==='comment-images'?['https://example.com/image.png']:[],isAuthor:false,likes:null}]:[],coverage:{complete:fault!=='incomplete-comments',hasMore:fault==='incomplete-comments',total:hasComments?1:0,observed:hasComments?1:0,limitations:[]}};
  const opEntry={id,sourceId:sid,status:'queued',revision:2,canonicalUrl:url,contextHash:'c'.repeat(64),conversation:{hash:'d'.repeat(64),snapshot:context},publicationAttempts:[]};
  const badUrl='https://www.nowcoder.com/discuss/123457',badId=hashText(badUrl).slice(0,12),badPath=home+'/Documents/data-collector/牛客网/'+badId+'-fixture/source.json';
  if(['first-ineligible','first-network','all-ineligible'].includes(fault))set(badPath,{document:{source:'nowcoder',canonicalUrl:badUrl,title,text:body,author:'external',images:[{}],sourceMetadata:{}}});
@@ -36,7 +38,7 @@ function fixture(fault:string){
    if(a==='recovery')return {status:'ready',requiresUser:fault==='verification',canPrepareNewWork:true};
    if(a==='limits')return {verification:null,policy:{minIntervalMs:120000,maxPerHour:2,maxPer24Hours:15},usage:{lastHour:0,last24Hours:1}};
    if(a==='account'){const wanted=args[1]==='articles'?chrome:JSON.parse(files.get(route)!.toString());return {kind:'account',identity:who(fault==='wrong-owner'?{...wanted,accountId:'999'}:wanted),commentAccount:wanted};}
-   if(a==='search')return {candidates:[...(['first-ineligible','first-network','all-ineligible'].includes(fault)?[{sourceId:badId,url:badUrl,title,publishedAt:new Date(time-1000).toISOString()}]:[]),...(fault==='all-ineligible'?[]:[{sourceId:sid,url,title,publishedAt:new Date(time-1000).toISOString()}])]};
+   if(a==='search')return {candidates:[...(['first-ineligible','first-network','all-ineligible'].includes(fault)?[{sourceId:badId,url:badUrl,title,publishedAt:new Date(time-1000).toISOString()}]:[]),...(fault==='all-ineligible'?[]:[{sourceId:sid,url,title,publishedAt:new Date(time-(fault==='older-valid'?8*86400000:1000)).toISOString()}])]};
    if(args[0]==='collect'){if(args[1]===badUrl&&fault==='first-network')throw Error('network failed');return (args[1]===badUrl?badPath:source).replace('source.json','index.md')+'\n';}
    if(a==='add'){set(op,{...opEntry,revision:1});return {entry:{...opEntry,revision:1}}}
    if(a==='context'){set(op,opEntry);return {id,revision:2,contextHash:opEntry.contextHash,conversationHash:opEntry.conversation.hash,sourceUntrusted:context};}
@@ -49,15 +51,17 @@ function fixture(fault:string){
  return {home,root,io,calls,files,route,op,get sends(){return sends}};
 }
 describe('original normal plugin adapter with fake CLI only',()=>{
- it.each(['ok','chrome','own-source','renamed-own-source','missing-author-uid','route-switch-after-draft','nonzero-comments','wrong-owner','verification','collection-busy','uncertain','first-ineligible','first-network','all-ineligible'])('uses original source/owner/coverage/normal CLI sequence (%s)',async fault=>{
+ it.each(['ok','chrome','own-source','renamed-own-source','missing-author-uid','route-switch-after-draft','nonzero-comments','older-valid','known-own-reply','known-own-text','own-name-visible','incomplete-comments','comment-images','missing-ledger','wrong-owner','verification','collection-busy','uncertain','first-ineligible','first-network','all-ineligible'])('uses original source/owner/coverage/normal CLI sequence (%s)',async fault=>{
   const f=fixture(fault), account=fault==='chrome'?chrome:edge,at=fault==='chrome'?Date.parse('2026-12-29T05:30:00Z'):time;
   // Fixture time is used for original evidence and current account observations.
   const a=createNormalPluginAdapter({home:f.home,root:f.root,policy,io:f.io,now});
-  let c:any[]=[];try{c=await a.prepare({kind:'comments',slot:'2026-12-29-am',account,reserved:[],reservedIds:[],legacy:ledger()});}catch{}
+  let c:any[]=[];try{c=await a.prepare({kind:'comments',slot:'2026-12-29-am',account,reserved:[],reservedIds:[],legacy:fault==='missing-ledger'?ledger():{...ledger(),replyUrls:fault==='known-own-reply'?['https://www.nowcoder.com/discuss/comment/123']:[],replyTexts:fault==='known-own-text'?['已有评论讨论缓存']:[]}});}catch{}
   if(['first-network','all-ineligible'].includes(fault))expect(f.calls.filter(a=>a[0]==='collect')).toHaveLength(1);
   if(fault==='first-ineligible')expect(f.calls.filter(a=>a[0]==='collect')).toHaveLength(2);
-  if(!['ok','chrome','uncertain','route-switch-after-draft','first-ineligible'].includes(fault)){expect(c).toHaveLength(0);expect(f.sends).toBe(0);await a.close();return;}
+  if(!['ok','chrome','uncertain','route-switch-after-draft','first-ineligible','nonzero-comments','older-valid'].includes(fault)){expect(c).toHaveLength(0);expect(f.sends).toBe(0);await a.close();return;}
   expect(c).toHaveLength(1);expect(c[0].context.commentsComplete).toBe(true);
+  expect(f.calls.find(a=>a[2]==='search')?.at(-1)).toBe('10');
+  if(fault==='nonzero-comments'){expect(c[0].material).toContain('已有评论讨论缓存');expect(c[0].context.noOwnReply).toBeUndefined();expect(c[0].context.managedReplyClear).toBe(true);expect(c[0].context.visibleCommentAuthorIdentity).toBe('unknown'); expect(validateCandidate(c[0],true)).toEqual(c[0]);expect(()=>validateCandidate(c[0],false)).toThrow();}
   const draft={title,body:'旧请求取消后也要检查请求版本，防止晚到的数据覆盖新商圈。',anchor};
   const attempt={id:'a'.repeat(64),kind:'comments',account,draft,draftSha256:hashText(JSON.stringify(draft)),workflowMode:'future_normal',publicationKey:'normal-fixture-key'};
   const pre=await a.preflight(attempt,c[0]);expect(pre?.ok).toBe(true);
@@ -65,6 +69,10 @@ describe('original normal plugin adapter with fake CLI only',()=>{
   if(fault==='uncertain')await expect(a.send({attempt,candidate:c[0],key:attempt.publicationKey})).rejects.toThrow('ACK lost');
   else {const out=await a.send({attempt,candidate:c[0],key:attempt.publicationKey});expect(out?.publication?.state).toBe('published');expect(out?.verification?.evidence).toBe('observed');expect(out?.publication?.account?.accountId).toBe(account.accountId);}
   expect(f.sends).toBe(1);await a.close();expect(JSON.parse(f.files.get(f.route)!.toString())).toEqual(edge);
+ });
+ it('keeps managed reply URLs and exact sent text across original accounts without claiming comment authors',()=>{
+   const x=legacyReservations({...ledger(),operations:[{canonicalUrl:url,sourceId:sid,status:'replied',drafts:{primary:'真实已有回复'},replyUrl:'https://www.nowcoder.com/discuss/comment/11',publicationAttempts:[{state:'published',replyUrl:'https://www.nowcoder.com/discuss/comment/12'}]}]});
+   expect(x.urls).toContain(url);expect(x.replyUrls.sort()).toEqual(['https://www.nowcoder.com/discuss/comment/11','https://www.nowcoder.com/discuss/comment/12']);expect(x.replyTexts).toEqual(['真实已有回复']);
  });
  it('preserves only exact contiguous published question groups',()=>{
    expect(exactSingleRoundGroups('<summary>（1）问题一？</summary><summary>（2）问题二？</summary>')).toEqual(['问题一？','问题二？']);
@@ -120,8 +128,8 @@ describe('normal article original preview/receipt boundary',()=>{
  });
 });
 
-describe('normal incremental article source comes from active, exact authoritative evidence',()=>{
- it.each(['ok','stale-projection','public-drift','unverified-binding','multi-round','missing-ledger','split-group','bad-span','old-queue-verified','old-queue-split','old-queue-missing-ledger'])('derives only real terminal single-round question groups (%s)',async fault=>{
+describe('normal article source uses exact independently audited evidence, not collector activation',()=>{
+ it.each(['ok','stale-projection','no-active-index','older-audit-current-body','older-audit-public-drift','audit-commit-drift','comment-quota','comment-quota-verification','comment-quota-unhealthy','comment-quota-article-held','comment-min-interval','public-drift','unverified-binding','multi-round','missing-ledger','split-group','bad-span','old-queue-verified','old-queue-split','old-queue-missing-ledger'])('derives only real terminal single-round question groups (%s)',async fault=>{
   const home='/synthetic/home',root=home+'/.data-collector/nowcoder-review-only/test',reports=home+'/.data-collector/reports/nowcoder-daily-content',at=()=>Date.parse('2026-12-29T10:45:00Z');
   const files=new Map<string,Buffer>(),store=(p:string,v:any)=>{const b=Buffer.from(JSON.stringify(v));files.set(p,b);return {path:p,sha256:hashText(b.toString())}};
   const rawText='1、缓存穿透怎么办？\n2、如何检测慢查询？', rawQuestions=['缓存穿透怎么办？','如何检测慢查询？'];
@@ -134,21 +142,21 @@ describe('normal incremental article source comes from active, exact authoritati
   const review=store(reports+'/binding.json',{schemaVersion:1,kind:'nowcoder-source-binding-review',reviewer:'synthetic fixture',reviewedAt:new Date(at()).toISOString(),entries:[{articleKey:key,path,articleSha256,sourceIds:[sid],sourceSha256:{[sid]:source.sha256},decision:fault==='unverified-binding'?'not_verified':'verified'}]});
   const h=store(reports+'/history.json',{records:{[sid]:{status:'published',source:'nowcoder',url,originalBodyEvidenceFile:source.path,originalBodySha256:source.sha256,sourceReviewPath:sourceReview.path,evidenceGrade:'A',articleKey:key,publicFiles:[path],publicationReceipt:terminal,publishedAt:'2026-12-28T12:00:00Z'}}});
   const pr=store(reports+'/projection.json',{published:{commit,treeSha256:tree.sha256},bindings:[{articleKey:key,path,articleSha256,sourceIds:[sid],review:{status:'verified',receipt:review}}]});
-  const audit=store(reports+'/audit.json',{complete:true,publishedCommit:commit,identities:1,articles:1,verifiedArticles:1,issues:[],projectionSha256:pr.sha256});
-  store(reports+'/state.private.json',{sourceHistoryPath:h.path,sourceHistorySha256:h.sha256,collectorIdentityProjection:{...pr,refreshRequired:fault==='stale-projection',activeLoadedCommit:commit,currentDefaultCommit:commit,publicInventoryMatchesCurrentDefault:true,publishedInventory:{snapshot},auditPath:audit.path}});
-  const io={read:async(p:string)=>{const q=files.get(p);if(!q)throw Error('fixture missing');return q},missing:async(p:string)=>!files.has(p),atomic:async(p:string,b:Buffer)=>{files.set(p,b)},mkdir:async()=>{},health:async()=>({ok:true,version:'fixture',nowcoderOperationsActive:false,nowcoderArticlesActive:false,directedRunActive:false}),
-   run:async(args:string[])=>args[2]==='recovery'?{status:'ready',requiresUser:false,canPrepareNewWork:true}:args[2]==='limits'?{verification:null,policy:{minIntervalMs:120000},usage:{last24Hours:0}}:{kind:'account',identity:{userId:chrome.accountId,nickname:'fixture',profileUrl:'https://www.nowcoder.com/users/'+chrome.accountId,observedAt:new Date(at()).toISOString()}},
-   publicBody:async()=>fault==='public-drift'?Buffer.from('changed'):article};
+  const audit=store(reports+'/audit.json',{complete:true,publishedCommit:fault==='audit-commit-drift'?'c'.repeat(40):commit,identities:1,articles:1,verifiedArticles:1,issues:[],projectionSha256:pr.sha256});
+  store(reports+'/state.private.json',{sourceHistoryPath:h.path,sourceHistorySha256:h.sha256,collectorIdentityProjection:{...pr,refreshRequired:['stale-projection','no-active-index','older-audit-current-body','older-audit-public-drift'].includes(fault),activeLoadedCommit:fault==='no-active-index'?null:commit,currentDefaultCommit:fault.startsWith('older-audit')?'b'.repeat(40):commit,publicInventoryMatchesCurrentDefault:!fault.startsWith('older-audit'),publishedInventory:{snapshot,commit},auditPath:audit.path}});
+  const io={read:async(p:string)=>{const q=files.get(p);if(!q)throw Error('fixture missing');return q},missing:async(p:string)=>!files.has(p),atomic:async(p:string,b:Buffer)=>{files.set(p,b)},mkdir:async()=>{},health:async()=>({ok:true,version:'fixture',buildId:'fixture-build',nowcoderOperationsActive:false,nowcoderArticlesActive:false,directedRunActive:false,articleRuntime:{connected:fault!=='comment-quota-unhealthy',browserFamily:'chrome',active:false,version:'fixture',buildId:'fixture-build',capabilities:['nowcoder-article-publishing-v1']}}),
+   run:async(args:string[])=>args[2]==='recovery'?(fault.startsWith('comment-')?{status:'waiting',code:'PUBLISH_WAIT',requiresUser:false,canPrepareNewWork:false,verification:fault==='comment-quota-verification'?{id:'blocked'}:null,limits:{verification:null,nextAllowedAt:'2026-12-29T11:00:00Z',policy:{maxPerHour:2,maxPer24Hours:15},usage:{lastHour:fault==='comment-min-interval'?1:2,last24Hours:2}}}:{status:'ready',requiresUser:false,canPrepareNewWork:true}):args[2]==='limits'?{verification:null,nextAllowedAt:fault==='comment-quota-article-held'?'2026-12-29T11:00:00Z':null,policy:{minIntervalMs:120000},usage:{last24Hours:0}}:{kind:'account',identity:{userId:chrome.accountId,nickname:'fixture',profileUrl:'https://www.nowcoder.com/users/'+chrome.accountId,observedAt:new Date(at()).toISOString()}},
+   publicBody:async()=>['public-drift','older-audit-public-drift'].includes(fault)?Buffer.from('changed'):article};
   const oldQueue=fault.startsWith('old-queue-')?[{kind:'interview',sourceUrl:url,questionGroups:fault==='old-queue-split'?['缓存穿透？','怎么办？','如何检测慢查询？']:rawQuestions}]:[];
   const a=createNormalPluginAdapter({home,root,policy,io,now:at,queuedArticles:async()=>oldQueue});
-  const c=await a.prepare({kind:'articles',account:chrome,reserved:[],reservedIds:[],legacy:{publishedTexts:[]}});
-  if(['ok','old-queue-verified'].includes(fault))expect(c[0]?.questionGroups).toEqual(['缓存穿透怎么办？','如何检测慢查询？']);else expect(c).toHaveLength(0);
+  let c:any[]=[];try{c=await a.prepare({kind:'articles',account:chrome,reserved:[],reservedIds:[],legacy:{publishedTexts:[]}});}catch(e){if(!fault.startsWith('comment-'))throw e;}
+  if(['ok','stale-projection','no-active-index','older-audit-current-body','old-queue-verified','comment-quota'].includes(fault))expect(c[0]?.questionGroups).toEqual(['缓存穿透怎么办？','如何检测慢查询？']);else expect(c).toHaveLength(0);
  });
 });
 
 
 describe('existing approved hot topic discussion source',()=>{
- it.each(['ok','pool-drift','own-uid','image','reserved','source-drift','old-own','unknown-uid'])('uses only pinned pool and original public source (%s)',async fault=>{
+ it.each(['ok','pool-drift','own-uid','image','reserved','source-drift','brief-drift','old-own','unknown-uid'])('uses only pinned pool and original public source (%s)',async fault=>{
   const home='/synthetic/home',root=home+'/.data-collector/nowcoder-review-only/test',files=new Map<string,Buffer>(),at=()=>Date.parse('2026-12-29T10:45:00Z');
   const poolPath=home+'/Documents/Codex/2026-12-28/Xhs-Feedback-Minimal/topic-import-final.private.json',skillPath=home+'/.codex/skills/ops-writing-guardrails/references/hot-post-evidence.md',sourcePath=home+'/Documents/data-collector/牛客网/'+sid+'-fixture/source.json';
   const pool=Buffer.from(JSON.stringify([{url,title:'新人如何请教',conflict:'新人独立解决与及时请教的取舍。',observedAt:'2026-12-28T14:43:22Z',heat:fault==='old-own'?'本人既有公开发布帖':'历史观察热榜，非今日'}]));
@@ -161,11 +169,37 @@ describe('existing approved hot topic discussion source',()=>{
    run:async(args:string[])=>{calls.push(args);if(args[0]==='collect')return sourcePath.replace('source.json','index.md');if(args[2]==='recovery')return {status:'ready',requiresUser:false,canPrepareNewWork:true};if(args[2]==='limits')return {verification:null,policy:{minIntervalMs:120000},usage:{last24Hours:0}};if(args[2]==='account')return {kind:'account',identity:{userId:chrome.accountId,nickname:'fixture',profileUrl:'https://www.nowcoder.com/users/'+chrome.accountId,observedAt:new Date(at()).toISOString()}};throw Error('unexpected call')}};
   const a=createNormalPluginAdapter({home,root,policy,hotEvidenceSha256:hashText(skill.toString()),io,now:at});let c:any[]=[];
   try{c=await a.prepare({kind:'articles',account:chrome,reserved:fault==='reserved'?[url]:[],reservedIds:[],legacy:{publishedTexts:[]}})}catch{}
-  if(!['ok','source-drift'].includes(fault)){expect(c).toHaveLength(0);expect(calls.some(v=>v[2]==='publish')).toBe(false);if(['pool-drift','reserved','old-own'].includes(fault))expect(calls.some(v=>v[0]==='collect')).toBe(false);return;}
-  expect(c).toHaveLength(1);expect(c[0].kind).toBe('discussion');expect(c[0].material).toContain('历史观察');expect(c[0].aliases).toEqual([]);
+  if(!['ok','source-drift','brief-drift'].includes(fault)){expect(c).toHaveLength(0);expect(calls.some(v=>v[2]==='publish')).toBe(false);if(['pool-drift','reserved','old-own'].includes(fault))expect(calls.some(v=>v[0]==='collect')).toBe(false);return;}
+  expect(c).toHaveLength(1);expect(c[0].kind).toBe('discussion');expect(c[0].material).toContain('历史观察');expect(c[0].writerBrief).toContain('新人独立解决');expect(c[0].writerBrief).not.toContain(doc.text);expect(c[0].aliases).toEqual([]);
   if(fault==='source-drift')files.set(sourcePath,Buffer.from('changed'));
+  if(fault==='brief-drift')c[0].writerBrief+='伪造观点';
   const draft={title:'新人如何请教',body:'先说明已经尝试过什么，再问同事是否方便给一个方向。'};
   const attempt={id:'a'.repeat(64),kind:'articles',account:chrome,draft,draftSha256:hashText(JSON.stringify(draft)),workflowMode:'future_normal',publicationKey:'normal-fixture-key'};
   const pre=await a.preflight(attempt,c[0]);expect(!!pre).toBe(fault==='ok');
+ });
+});
+
+describe('original captured ordered-list single interview independent of website publication',()=>{
+ it('reads actual list values, not punctuation or flattened line breaks',()=>{
+  const d={html:'<h3>面经：</h3><ol><li level="1" value="1">自我介绍</li><li level="1" value="2">🧪 缓存锁？互斥锁？</li></ol><p></p><a>#面经#</a>',text:'面经：自我介绍🧪 缓存锁？互斥锁？#面经#'};
+  const g=exactCapturedOrderedGroups(d);expect(g.map((x:any)=>x.sourceLiteral)).toEqual(['自我介绍','🧪 缓存锁？互斥锁？']);expect([...d.text].slice(...g[1].sourceSpan).join('')).toBe(g[1].sourceLiteral);
+  expect(exactCapturedOrderedGroups({...d,html:d.html.replace('value="2"','value="3"')})).toEqual([]);
+  expect(exactCapturedOrderedGroups({...d,html:d.html+'<ol><li value="1">另一面</li></ol>'})).toEqual([]);
+  expect(exactCapturedOrderedGroups({...d,text:d.text+'额外问题？'})).toEqual([]);
+  expect(exactCapturedOrderedGroups({...d,text:d.text.replace('互斥锁？','')})).toEqual([]);
+ });
+ it.each(['ok','used','own','image','incomplete','source-drift','note-drift'])('uses existing public catalogue evidence, no site history terminal (%s)',async fault=>{
+  const home='/synthetic/home',root=home+'/.data-collector/nowcoder-review-only/test',library=home+'/Documents/data-collector',at=()=>Date.parse('2026-12-29T10:45:00Z'),relativePath='牛客网/人工智能/2026/'+sid+'-fixture/index.md',source=library+'/'+relativePath.replace('index.md','source.json'),files=new Map<string,Buffer>(),calls:string[][]=[];
+  const catalog=[{source:'not-nowcoder',title:'private ignored',relativePath:'not-read'},{source:'nowcoder',id:sid,url,title:'大模型应用实习一面',relativePath}];
+  files.set(library+'/_catalog/index.json',Buffer.from(JSON.stringify(catalog)));
+  const doc={source:'nowcoder',canonicalUrl:url,title:'大模型应用实习一面',publishedAt:'2026-04-08T13:34:00Z',html:'<h3>面经：</h3><ol><li level="1" value="1">自我介绍</li><li level="1" value="2">缓存锁？互斥锁？</li></ol>',text:'面经：自我介绍缓存锁？互斥锁？',images:fault==='image'?[{}]:[],sourceMetadata:{contentAccess:fault==='incomplete'?'partial':'full',authorUidEvidence:'visible_main_post_profile_anchor',authorUid:fault==='own'?chrome.accountId:'777777'}};
+  files.set(source,Buffer.from(JSON.stringify({document:doc})));
+  const io={read:async(p:string)=>{const v=files.get(p);if(!v)throw Error('not found');return v},missing:async(p:string)=>!files.has(p),atomic:async(p:string,b:Buffer)=>{files.set(p,b)},mkdir:async()=>{},health:async()=>({ok:true,version:'fixture',nowcoderOperationsActive:false,nowcoderArticlesActive:false,directedRunActive:false}),publicBody:async()=>{throw Error('website not needed')},run:async(args:string[])=>{calls.push(args);if(args[0]==='collect')return source.replace('source.json','index.md');if(args[2]==='recovery')return {status:'ready',requiresUser:false,canPrepareNewWork:true};if(args[2]==='limits')return {verification:null,policy:{minIntervalMs:120000},usage:{last24Hours:0}};if(args[2]==='account')return {kind:'account',identity:{userId:chrome.accountId,nickname:'fixture',profileUrl:'https://www.nowcoder.com/users/'+chrome.accountId,observedAt:new Date(at()).toISOString()}};throw Error('unexpected') }};
+  const a=createNormalPluginAdapter({home,root,policy,io,now:at});let c:any[]=[];try{c=await a.prepare({kind:'articles',account:chrome,reserved:fault==='used'?[url]:[],reservedIds:[],legacy:{publishedTexts:[]}})}catch{}
+  if(!['ok','source-drift','note-drift'].includes(fault)){expect(c).toHaveLength(0);expect(calls.some(x=>x[2]==='publish')).toBe(false);return}
+  expect(c).toHaveLength(1);expect(c[0].sourceBasis).toBe('independent_captured_single_round');expect(c[0].questionGroups).toEqual(['自我介绍','缓存锁？互斥锁？']);expect(c[0].aliases).toEqual([]);expect(c[0].sourceNote).toContain('2026-04-08');expect(validateCandidate(c[0],true)).toEqual(c[0]);expect(()=>validateCandidate(c[0],false)).toThrow();
+  if(fault==='source-drift')files.set(source,Buffer.from('changed'));if(fault==='note-drift')c[0].sourceNote='伪造今日';
+  const draft={title:doc.title,body:'自我介绍'};const attempt={id:'a'.repeat(64),kind:'articles',account:chrome,draft,draftSha256:hashText(JSON.stringify(draft)),workflowMode:'future_normal',publicationKey:'normal-fixture-key'};
+  expect(!!await a.preflight(attempt,c[0])).toBe(fault==='ok');
  });
 });
