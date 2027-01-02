@@ -26,7 +26,7 @@ export const articleDraftContentSchema = z.object(content).strict();
 export const articleDraftSchema = z.object({ schemaVersion: z.literal(1), id: articleIdSchema, revision: z.number().int().positive(), ...content }).strict();
 export type ArticleDraft = z.infer<typeof articleDraftSchema>;
 export const articleImportSchema = z.object({ schemaVersion: z.literal(1), id: articleIdSchema.optional(), revision: z.number().int().positive().optional(), ...content }).strict();
-export const articleInspectTabSchema = z.enum(['动态', '帖子', '专栏', '草稿箱', '全部', '已发布', '审核中', '仅自己可见', '发动态']);
+export const articleInspectTabSchema = z.enum(['动态', '帖子', '专栏', '草稿箱', '全部', '已发布', '审核中', '仅自己可见']);
 export const articleActionSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('account'), expectedAccountId: nowcoderAccountIdSchema.optional() }).strict(),
   z.object({ kind: z.literal('article-publish'), title, body, expectedAccountId: nowcoderAccountIdSchema, provenance }).strict(),

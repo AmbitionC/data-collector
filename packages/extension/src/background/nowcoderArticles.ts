@@ -10,6 +10,8 @@ interface ArticleTabs {
   get?(id: number): Promise<{ url?: string }>;
   close(id: number): Promise<unknown>;
   handoff(id: number, url: string): Promise<unknown>;
+  /** Optional read-only lookup when /users/<id> omits freshly published 2027 discuss posts; any returned URL is still verified in full via readDetail(). */
+  findCandidate?(accountId: string, title: string, waitForIndex?: boolean): Promise<string | undefined>;
 }
 
 export class NowcoderArticlesRunner {
@@ -109,6 +111,12 @@ export class NowcoderArticlesRunner {
         return readDetail(result.url, identity);
       }
       if (result.kind === 'article-verified' && !result.receipt && identityMatches(result.identity)) {
+        if (this.tabs.findCandidate && (action.kind === 'article-verify' || action.kind === 'article-publish')) {
+          const fallbackUrl = await this.tabs.findCandidate(action.expectedAccountId, action.title, action.kind === 'article-publish').catch(() => undefined);
+          if (fallbackUrl && articlePostUrlSchema.safeParse(fallbackUrl).success) {
+            return readDetail(fallbackUrl, identity);
+          }
+        }
         if (action.kind === 'article-verify') return { kind: 'article-verified', identity, ...(result.diagnostics ? { diagnostics: result.diagnostics } : {}) };
         return preserve(attention('RECEIPT_NOT_OBSERVED', '已尝试一次发布，但未观察到唯一完整回执，请核验，禁止自动重发'), editorId ?? id);
       }
@@ -142,7 +150,20 @@ export class NowcoderArticlesRunner {
       const result = await execute(id, verifyAction());
       if (result.kind === 'attention') return preserve(result, id);
       if (await sourceUrl(id) !== profileUrl) return preserve(attention('ACCOUNT_MISMATCH', '发布前无法再次确认指定本人主页，操作已停止'), id);
-      if (result.kind === 'article-verified' && !result.receipt && identityMatches(result.identity)) return undefined;
+      if (result.kind === 'article-verified' && !result.receipt && identityMatches(result.identity)) {
+        const fallbackUrl = this.tabs.findCandidate && action.kind === 'article-publish'
+          ? await this.tabs.findCandidate(action.expectedAccountId, action.title, false).catch(() => undefined)
+          : undefined;
+        if (!fallbackUrl || !articlePostUrlSchema.safeParse(fallbackUrl).success) return undefined;
+        const candidateId = await create(fallbackUrl), observed = await execute(candidateId, verifyAction(fallbackUrl));
+        if (observed.kind === 'attention') {
+          if (observed.code !== 'ARTICLE_CONTENT_MISMATCH' || isBarrier(observed)) return preserve(observed, candidateId);
+          return undefined;
+        }
+        const existing = await receiptResult(observed, candidateId, identity, fallbackUrl);
+        if (existing.kind !== 'article-published') return existing;
+        return preserve(attention('DUPLICATE_ARTICLE', '本人主页已有相同完整标题和正文的文章，未再次发布'), candidateId);
+      }
       if (result.kind !== 'article-candidate' || !identityMatches(result.identity)) return preserve(attention('ACCOUNT_MISMATCH', '发布前文章查重无法绑定指定本人账号，操作已停止'), id);
       const candidateId = await create(result.url), observed = await execute(candidateId, verifyAction(result.url));
       if (observed.kind === 'attention') {

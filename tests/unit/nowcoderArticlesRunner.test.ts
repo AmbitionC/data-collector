@@ -256,4 +256,14 @@ describe('Nowcoder article owned-tab runner', () => {
     expect(await new NowcoderArticlesRunner(h.tabs).run({ kind: 'article-delete', postUrl: detail, expectedAccountId: '544222414' }))
       .toMatchObject({ kind: 'article-deleted', postUrl: detail, identity });
   });
+  it('uses read-only findCandidate fallback and still verifies full receipt on detail page when /users/<id> omits a post', async () => {
+    const h = harness((url, request) => {
+      if (request.kind === 'account') return { kind: 'account', identity };
+      if (url === detail) return { kind: 'article-published', receipt };
+      throw new Error(`unexpected ${url}`);
+    });
+    const tabsWithFallback = { ...h.tabs, findCandidate: async () => detail };
+    const verified = await new NowcoderArticlesRunner(tabsWithFallback).run({ kind: 'article-verify', title: action.title, body: action.body, expectedAccountId: '544222414' });
+    expect(verified).toMatchObject({ kind: 'article-verified', identity, receipt });
+  });
 });
