@@ -11,6 +11,7 @@ export type ConnectionRole = z.infer<typeof connectionRoleSchema>;
 export const nowcoderAccountIdSchema = z.string().regex(/^\d{1,20}$/u);
 export const articleIdSchema = z.string().regex(/^article-[a-f0-9]{12}$/u);
 export const articlePostUrlSchema = z.string().url().max(4096).refine(value => /^https:\/\/www\.nowcoder\.com\/(?:discuss\/\d+|feed\/main\/detail\/[a-z0-9]+)$/iu.test(value), '必须是真实牛客详情地址');
+export const articleInspectUrlSchema = z.string().url().max(4096).refine(value => /^https:\/\/www\.nowcoder\.com\/(?:creation\/[^\s]*|users\/\d+(?:\/[^\s]*)?)$/iu.test(value), '仅支持只读检查牛客创作中心或个人主页');
 export const nowcoderAccountIdentitySchema = z.object({
   userId: nowcoderAccountIdSchema, nickname: z.string().trim().min(1).max(200),
   profileUrl: z.string().url().max(4096), observedAt: z.iso.datetime(),
@@ -30,6 +31,7 @@ export const articleActionSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('article-publish'), title, body, expectedAccountId: nowcoderAccountIdSchema, provenance }).strict(),
   z.object({ kind: z.literal('article-verify'), title, body, expectedAccountId: nowcoderAccountIdSchema, postUrl: articlePostUrlSchema.optional() }).strict(),
   z.object({ kind: z.literal('article-delete'), postUrl: articlePostUrlSchema, expectedAccountId: nowcoderAccountIdSchema }).strict(),
+  z.object({ kind: z.literal('article-inspect'), url: articleInspectUrlSchema, expectedAccountId: nowcoderAccountIdSchema }).strict(),
 ]);
 export type ArticleAction = z.infer<typeof articleActionSchema>;
 /** Local page preparation is not a remotely dispatchable publishing action. */
@@ -42,6 +44,16 @@ export const articleResultSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('article-published'), receipt: articleReceiptSchema, diagnostics }).strict(),
   z.object({ kind: z.literal('article-verified'), identity: nowcoderAccountIdentitySchema, receipt: articleReceiptSchema.optional(), diagnostics }).strict(),
   z.object({ kind: z.literal('article-deleted'), postUrl: articlePostUrlSchema, identity: nowcoderAccountIdentitySchema, deletedAt: z.iso.datetime(), diagnostics }).strict(),
+  z.object({
+    kind: z.literal('article-inspected'),
+    identity: nowcoderAccountIdentitySchema,
+    url: z.string().url().max(4096),
+    pageTitle: z.string().max(500),
+    excerpt: z.string().max(12_000),
+    buttons: z.array(z.string().max(120)).max(80),
+    links: z.array(z.object({ text: z.string().max(200), href: z.string().max(2048) }).strict()).max(120),
+    diagnostics,
+  }).strict(),
   z.object({ kind: z.literal('attention'), code: z.string().min(1).max(100), message: z.string().min(1).max(1000),
     submission: z.enum(['not_attempted', 'uncertain']), tabUrl: z.string().url().max(4096).optional(), diagnostics }).strict(),
 ]);
@@ -52,6 +64,15 @@ export const articlePageResultSchema = z.union([
   z.object({ kind: z.literal('article-prepared'), diagnostics: nowcoderOperationDiagnosticsSchema }).strict(),
   z.object({ kind: z.literal('article-delete-clicked'), postUrl: articlePostUrlSchema, diagnostics: nowcoderOperationDiagnosticsSchema }).strict(),
   z.object({ kind: z.literal('article-candidate'), url: articlePostUrlSchema, identity: nowcoderAccountIdentitySchema, diagnostics }).strict(),
+  z.object({
+    kind: z.literal('article-page-snapshot'),
+    url: z.string().url().max(4096),
+    pageTitle: z.string().max(500),
+    excerpt: z.string().max(12_000),
+    buttons: z.array(z.string().max(120)).max(80),
+    links: z.array(z.object({ text: z.string().max(200), href: z.string().max(2048) }).strict()).max(120),
+    diagnostics,
+  }).strict(),
 ]);
 export type ArticlePageResult = z.infer<typeof articlePageResultSchema>;
 export const articlePublishSchema = z.object({ revision: z.number().int().positive(), contentHash: z.string().regex(/^[a-f0-9]{64}$/u),

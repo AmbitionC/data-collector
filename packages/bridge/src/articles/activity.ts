@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { articlePublishSchema, browserFamilySchema, nowcoderAccountIdSchema, nowcoderVerificationResumeSchema,
+import { articleInspectUrlSchema, articlePublishSchema, browserFamilySchema, nowcoderAccountIdSchema, nowcoderVerificationResumeSchema,
   publishingReferenceUrlSchema, NOWCODER_ARTICLE_EDITOR_URL, type ArticleAction, type ArticleResult, type BrowserFamily, verificationBlocks } from '@data-collector/shared';
 import { HttpError } from '../server/http.js';
 import type { NowcoderPublishingControl } from '../operations/publishingControl.js';
@@ -47,6 +47,18 @@ export class NowcoderArticlesActivity {
   async account(browserRaw: BrowserFamily, accountRaw: string): Promise<ArticleResult> {
     const browser = browserFamilySchema.parse(browserRaw), accountId = nowcoderAccountIdSchema.parse(accountRaw);
     this.active++; try { return await this.probe(browser, accountId); } finally { this.active--; }
+  }
+  async inspect(browserRaw: BrowserFamily, accountRaw: string, urlRaw: string): Promise<ArticleResult> {
+    const browser = browserFamilySchema.parse(browserRaw), accountId = nowcoderAccountIdSchema.parse(accountRaw), url = articleInspectUrlSchema.parse(urlRaw);
+    this.active++;
+    try {
+      await this.assertSiteAccess(accountId);
+      this.transport.assertAvailable(browser);
+      const requestId = randomUUID();
+      const result = await this.transport.execute({ kind: 'article-inspect', url, expectedAccountId: accountId }, requestId, browser);
+      await this.observe(result, requestId, browser, accountId);
+      return result;
+    } finally { this.active--; }
   }
   private async required(id: string): Promise<NowcoderArticle> {
     const entry = await this.store.get(id); if (!entry) throw new HttpError(404, 'ARTICLE_NOT_FOUND', '文章记录不存在'); return entry;

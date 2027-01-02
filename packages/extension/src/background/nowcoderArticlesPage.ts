@@ -98,6 +98,48 @@ export async function runNowcoderArticlePage(action: ArticlePageAction): Promise
   try {
     const initial = guard(); if (initial) return initial;
     if (action.kind === 'account') return await ownProfileResult();
+    if (action.kind === 'article-inspect') {
+      const loading = () => [...document.querySelectorAll('.loading,.nc-loading,.el-loading-mask,.ant-spin-spinning,[aria-busy="true"]')].some(visible);
+      let previous = '', stableAt = Date.now();
+      const snapshotText = () => {
+        const root = document.querySelector('main,.creation-main,.creation-container,#app') ?? document.body;
+        return text(root);
+      };
+      const settled = () => {
+        const bodyText = snapshotText();
+        if (bodyText !== previous) { previous = bodyText; stableAt = Date.now(); }
+        return !loading() && bodyText.length > 40 && Date.now() - stableAt >= 600;
+      };
+      const blocked = await waitFor(() => settled(), 6000);
+      if (blocked) return blocked;
+      const buttons = [...new Set([...document.querySelectorAll<HTMLElement>('button,[role="button"],.el-button')].filter(visible).map(node => {
+        const label = text(node).replace(/\s+/gu, ' ').slice(0, 80);
+        const disabled = node.getAttribute('aria-disabled') === 'true' || (node as HTMLButtonElement).disabled || node.classList.contains('is-disabled') || node.classList.contains('disabled');
+        return label ? (disabled ? `${label}[disabled]` : label) : '';
+      }).filter(Boolean))].slice(0, 80);
+      const seenLinks = new Set<string>();
+      const links: Array<{ text: string; href: string }> = [];
+      for (const anchor of [...document.querySelectorAll<HTMLAnchorElement>('a[href]')].filter(visible)) {
+        const label = text(anchor).replace(/\s+/gu, ' ').slice(0, 180);
+        let href = '';
+        try { href = new URL(anchor.getAttribute('href')!, location.href).href.slice(0, 2000); } catch { continue; }
+        if (!/^https?:\/\//iu.test(href)) continue;
+        const key = `${label}\0${href}`;
+        if (seenLinks.has(key)) continue;
+        seenLinks.add(key);
+        links.push({ text: label, href });
+        if (links.length >= 120) break;
+      }
+      return {
+        kind: 'article-page-snapshot',
+        url: location.href.slice(0, 4000),
+        pageTitle: (document.title || '').slice(0, 500),
+        excerpt: snapshotText().slice(0, 12_000),
+        buttons,
+        links,
+        diagnostics,
+      };
+    }
     if (action.kind === 'article-verify') {
       const current = canonical(location.href);
       const expectedProfile = `https://www.nowcoder.com/users/${action.expectedAccountId}`;

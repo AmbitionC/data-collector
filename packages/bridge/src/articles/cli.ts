@@ -4,19 +4,19 @@ import { z } from 'zod';
 import { loadConfig } from '../config.js';
 import { ARTICLE_POLICY, recordWatchdog, runArticleAutopilot } from './autopilot.js';
 import { auditPruneCandidates } from './prune.js';
-import { articleIdSchema, articleImportSchema, articlePublishSchema, browserFamilySchema, nowcoderAccountIdSchema } from '@data-collector/shared';
+import { articleIdSchema, articleImportSchema, articleInspectUrlSchema, articlePublishSchema, browserFamilySchema, nowcoderAccountIdSchema } from '@data-collector/shared';
 
 interface Io { stdout(value: string): void; stderr(value: string): void }
 const keySchema = z.string().regex(/^[a-zA-Z0-9_-]{12,100}$/u);
 export async function runArticlesCli(args: string[], credentials: { baseUrl: string; token: string }, io: Io): Promise<number> {
   const action = args[2], values = new Map<string, string>(); let send = false, markGone = false, execute = false;
   const options: Record<string, string[]> = { list: [], runtime: [], limits: [], draft: ['--file'], preview: ['--id'],
-    account: ['--browser', '--account'], publish: ['--id', '--revision', '--key', '--browser', '--account'], verify: ['--id', '--key'], autopilot: [],
+    account: ['--browser', '--account'], inspect: ['--browser', '--account', '--url'], publish: ['--id', '--revision', '--key', '--browser', '--account'], verify: ['--id', '--key'], autopilot: [],
     prune: [] };
   const optionalFlags: Record<string, string[]> = {
     prune: ['--min-age-days', '--max-views', '--max-likes', '--max-comments', '--limit'],
   };
-  if (!action || !options[action]) throw new Error('用法：nowcoder articles <list|runtime|limits|draft|account|preview|publish|verify|autopilot|prune>');
+  if (!action || !options[action]) throw new Error('用法：nowcoder articles <list|runtime|limits|draft|account|inspect|preview|publish|verify|autopilot|prune>');
   for (let i = 3; i < args.length; i++) {
     const flag = args[i]!;
     if (flag === '--send' && (action === 'publish' || action === 'autopilot') && !send) { send = true; continue; }
@@ -100,6 +100,7 @@ export async function runArticlesCli(args: string[], credentials: { baseUrl: str
     result = await request(`/${id}/publish`, 'POST', articlePublishSchema.parse({ revision, contentHash: saved.entry.contentHash, key, browser, accountId, send: true }));
   } else if (action === 'preview') result = await request(`/${id}/preview`, 'POST', {});
   else if (action === 'account') result = await request('/account', 'POST', { browser, accountId });
+  else if (action === 'inspect') result = await request('/inspect', 'POST', { browser, accountId, url: articleInspectUrlSchema.parse(values.get('--url')) });
   else if (action === 'verify') result = await request(`/${id}/verify`, 'POST', { key });
   else result = await request(action === 'list' ? '' : `/${action}`);
   io.stdout(`${JSON.stringify(result)}\n`);

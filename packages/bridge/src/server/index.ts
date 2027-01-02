@@ -2247,6 +2247,10 @@ export async function startBridge(options: StartBridgeOptions = {}): Promise<Bri
       const input = z.object({ browser: browserFamilySchema, accountId: nowcoderAccountIdSchema }).strict().parse(await readJson(request));
       return sendJson(response, 200, await articlesActivity.account(input.browser, input.accountId));
     }
+    if (requestUrl.pathname === '/v1/nowcoder/articles/inspect' && request.method === 'POST') {
+      const input = z.object({ browser: browserFamilySchema, accountId: nowcoderAccountIdSchema, url: z.string().url().max(4096) }).strict().parse(await readJson(request));
+      return sendJson(response, 200, await articlesActivity.inspect(input.browser, input.accountId, input.url));
+    }
     const articleMatch = requestUrl.pathname.match(/^\/v1\/nowcoder\/articles\/(article-[a-f0-9]{12})(?:\/(preview|publish|verify|delete))?$/u);
     if (articleMatch) {
       const id = articleMatch[1]!, action = articleMatch[2];

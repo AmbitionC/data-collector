@@ -81,12 +81,12 @@ export class NowcoderArticlesRunner {
     const identityMatches = (identity: NowcoderAccountIdentity) => identity.userId === action.expectedAccountId && identity.profileUrl === profileUrl;
     const isBarrier = (result: ArticlePageResult) => result.kind === 'attention' && (['VERIFICATION_REQUIRED', 'LOGIN_REQUIRED', 'ACCESS_RESTRICTED', 'ACCOUNT_RESTRICTED'].includes(result.code) || Boolean(result.diagnostics?.verificationObservedAt));
     const verifyAction = (postUrl?: string): ArticleAction => {
-      if (action.kind === 'account' || action.kind === 'article-delete') throw new Error('No article content for account or delete probe');
+      if (action.kind === 'account' || action.kind === 'article-delete' || action.kind === 'article-inspect') throw new Error('No article content for account, delete, or inspect probe');
       return { kind: 'article-verify', title: action.title, body: action.body, expectedAccountId: action.expectedAccountId, ...(postUrl ? { postUrl } : {}) };
     };
     const receiptResult = async (result: ArticlePageResult, id: number, identity: NowcoderAccountIdentity, expectedUrl: string): Promise<ArticleResult> => {
       const receipt = result.kind === 'article-published' ? result.receipt : result.kind === 'article-verified' ? result.receipt : undefined;
-      if (action.kind === 'account' || action.kind === 'article-delete' || !receipt || !articlePostUrlSchema.safeParse(expectedUrl).success || receipt.url !== expectedUrl || receipt.accountId !== action.expectedAccountId
+      if (action.kind === 'account' || action.kind === 'article-delete' || action.kind === 'article-inspect' || !receipt || !articlePostUrlSchema.safeParse(expectedUrl).success || receipt.url !== expectedUrl || receipt.accountId !== action.expectedAccountId
         || normalized(receipt.title) !== normalized(action.title) || normalized(receipt.body) !== normalized(action.body)
         || (result.kind === 'article-verified' && !identityMatches(result.identity))
         || await sourceUrl(id) !== expectedUrl) return preserve(attention('ARTICLE_RECEIPT_MISMATCH', '未观察到与指定文章、全文和作者一致的回执，禁止自动重发'), id);
@@ -165,6 +165,13 @@ export class NowcoderArticlesRunner {
       if (account.kind !== 'account' || !identityMatches(account.identity) || await sourceUrl(accountId) !== profileUrl) return await preserve(attention('ACCOUNT_MISMATCH', '当前登录账号与指定账号不符，未打开发文编辑器'), accountId);
       const identity = account.identity;
       if (action.kind === 'account') return account;
+      if (action.kind === 'article-inspect') {
+        const inspectTabId = await create(action.url);
+        const result = await execute(inspectTabId, action);
+        if (result.kind === 'attention') return await preserve(result, inspectTabId);
+        if (result.kind !== 'article-page-snapshot') return await preserve(attention('ARTICLE_RESULT_INVALID', '只读检查页面未返回预期快照'), inspectTabId);
+        return { kind: 'article-inspected', identity, url: result.url, pageTitle: result.pageTitle, excerpt: result.excerpt, buttons: result.buttons, links: result.links, ...(result.diagnostics ? { diagnostics: result.diagnostics } : {}) };
+      }
       if (action.kind === 'article-verify') return await (action.postUrl ? readDetail(action.postUrl, identity) : readProfile(accountId, identity));
       if (action.kind === 'article-delete') {
         const waitForDeleteRedirect = async (id: number, ms: number): Promise<boolean> => {
