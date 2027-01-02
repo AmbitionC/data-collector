@@ -148,6 +148,26 @@ export async function runNowcoderArticlePage(action: ArticlePageAction): Promise
         links.push({ text: label, href });
         if (links.length >= 120) break;
       }
+      const domParts: string[] = [];
+      const headerAccounts = [...document.querySelectorAll<HTMLAnchorElement>('.nc-nav-header-profile .name a[href],.to-user-btn .self-header-desc a[href],.nc-nav-header-profile a[href*="/users/"]')].map(a => a.getAttribute('href') || '');
+      domParts.push(`headerAccounts=${JSON.stringify([...new Set(headerAccounts)])}`);
+      const fields = [...document.querySelectorAll<HTMLElement>('input,textarea,[contenteditable="true"]')].filter(visible).slice(0, 20).map(el => ({
+        tag: el.tagName,
+        id: el.id || undefined,
+        type: (el as HTMLInputElement).type || undefined,
+        maxlength: el.getAttribute('maxlength') || undefined,
+        placeholder: el.getAttribute('placeholder') || undefined,
+        ce: el.getAttribute('contenteditable') || undefined,
+        slate: el.getAttribute('data-slate-editor') || (el.querySelector('[data-slate-node]') ? 'has-slate-node' : undefined),
+        cls: (el.className || '').toString().slice(0, 80) || undefined,
+      }));
+      domParts.push(`fields=${JSON.stringify(fields)}`);
+      const detailTitles = [...document.querySelectorAll('h1,.post-title,.discuss-title')].filter(visible).map(n => `${n.tagName}.${(n.className || '').toString().slice(0, 40)}=${text(n).slice(0, 40)}`);
+      const detailBodies = [...document.querySelectorAll('.feed-content-text,.nc-slate-editor-content,.post-topic-des,.nc-post-content')].filter(visible).map(n => `${n.tagName}.${(n.className || '').toString().slice(0, 40)}=len:${text(n).length}`);
+      const detailAuthors = [...document.querySelectorAll<HTMLAnchorElement>('.main-user-top .user-nickname a[href*="/users/"]')].filter(visible).map(a => a.getAttribute('href'));
+      if (detailTitles.length || detailBodies.length || detailAuthors.length) {
+        domParts.push(`detail=${JSON.stringify({ detailTitles, detailBodies, detailAuthors })}`);
+      }
       return {
         kind: 'article-page-snapshot',
         url: location.href.slice(0, 4000),
@@ -155,6 +175,7 @@ export async function runNowcoderArticlePage(action: ArticlePageAction): Promise
         excerpt: snapshotText().slice(0, 12_000),
         buttons,
         links,
+        domSummary: domParts.join('\n').slice(0, 4000),
         diagnostics,
       };
     }

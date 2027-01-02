@@ -193,7 +193,7 @@ export class NowcoderArticlesRunner {
         const result = await execute(inspectTabId, action);
         if (result.kind === 'attention') return await preserve(result, inspectTabId);
         if (result.kind !== 'article-page-snapshot') return await preserve(attention('ARTICLE_RESULT_INVALID', '只读检查页面未返回预期快照'), inspectTabId);
-        return { kind: 'article-inspected', identity, url: result.url, pageTitle: result.pageTitle, excerpt: result.excerpt, buttons: result.buttons, links: result.links, ...(result.diagnostics ? { diagnostics: result.diagnostics } : {}) };
+        return { kind: 'article-inspected', identity, url: result.url, pageTitle: result.pageTitle, excerpt: result.excerpt, buttons: result.buttons, links: result.links, ...(result.domSummary ? { domSummary: result.domSummary } : {}), ...(result.diagnostics ? { diagnostics: result.diagnostics } : {}) };
       }
       if (action.kind === 'article-verify') return await (action.postUrl ? readDetail(action.postUrl, identity) : readProfile(accountId, identity));
       if (action.kind === 'article-delete') {

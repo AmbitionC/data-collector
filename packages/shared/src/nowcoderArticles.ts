@@ -11,7 +11,7 @@ export type ConnectionRole = z.infer<typeof connectionRoleSchema>;
 export const nowcoderAccountIdSchema = z.string().regex(/^\d{1,20}$/u);
 export const articleIdSchema = z.string().regex(/^article-[a-f0-9]{12}$/u);
 export const articlePostUrlSchema = z.string().url().max(4096).refine(value => /^https:\/\/www\.nowcoder\.com\/(?:discuss\/\d+|feed\/main\/detail\/[a-z0-9]+)$/iu.test(value), '必须是真实牛客详情地址');
-export const articleInspectUrlSchema = z.string().url().max(4096).refine(value => /^https:\/\/www\.nowcoder\.com\/(?:creation\/[^\s]*|users\/\d+(?:\/[^\s]*)?)$/iu.test(value), '仅支持只读检查牛客创作中心或个人主页');
+export const articleInspectUrlSchema = z.string().url().max(4096).refine(value => /^https:\/\/www\.nowcoder\.com\/(?:creation\/[^\s]*|users\/\d+(?:\/[^\s]*)?|feed\/main\/detail\/[a-z0-9]+)$/iu.test(value), '仅支持只读检查牛客创作中心、个人主页或动态详情页');
 export const nowcoderAccountIdentitySchema = z.object({
   userId: nowcoderAccountIdSchema, nickname: z.string().trim().min(1).max(200),
   profileUrl: z.string().url().max(4096), observedAt: z.iso.datetime(),
@@ -53,6 +53,7 @@ export const articleResultSchema = z.discriminatedUnion('kind', [
     excerpt: z.string().max(12_000),
     buttons: z.array(z.string().max(120)).max(80),
     links: z.array(z.object({ text: z.string().max(200), href: z.string().max(2048) }).strict()).max(120),
+    domSummary: z.string().max(4000).optional(),
     diagnostics,
   }).strict(),
   z.object({ kind: z.literal('attention'), code: z.string().min(1).max(100), message: z.string().min(1).max(1000),
@@ -72,6 +73,7 @@ export const articlePageResultSchema = z.union([
     excerpt: z.string().max(12_000),
     buttons: z.array(z.string().max(120)).max(80),
     links: z.array(z.object({ text: z.string().max(200), href: z.string().max(2048) }).strict()).max(120),
+    domSummary: z.string().max(4000).optional(),
     diagnostics,
   }).strict(),
 ]);
