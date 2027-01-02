@@ -145,7 +145,8 @@ export class NowcoderArticlesActivity {
           : this.control.verificationPendingFor('article')
           ? { kind: 'attention', code: 'PUBLISH_VERIFICATION_PAUSED', message: '发送前出现待处理验证，本条未点击发送', submission: 'not_attempted' }
           : await this.transport.execute({ kind: 'article-publish', title: started.entry.title, body: started.entry.body,
-            expectedAccountId: started.entry.accountId, provenance: started.entry.provenance }, started.publication.requestId, started.entry.browser);
+            expectedAccountId: started.entry.accountId, provenance: started.entry.provenance,
+            ...(started.entry.format ? { format: started.entry.format } : {}) }, started.publication.requestId, started.entry.browser);
       } catch { result = { kind: 'attention', code: 'ARTICLE_PUBLICATION_INTERRUPTED', message: '文章发送中断，结果待核验，禁止自动重发', submission: 'uncertain' }; }
       // Nowcoder /users/<id> can omit freshly published 2027 discuss posts; fall back to read-only search + strict detail verification.
       if (result.kind === 'attention' && result.code === 'RECEIPT_NOT_OBSERVED' && result.diagnostics?.submitClickedAt) {
@@ -219,7 +220,8 @@ export class NowcoderArticlesActivity {
       if (entry.status !== 'published' || !entry.receipt) throw new HttpError(409, 'ARTICLE_NOT_PUBLISHED', '仅已发布文章可执行删除');
       if (entry.prunedAt) return { id, alreadyPruned: true, deleted: true, entry };
       const postUrl = entry.receipt.url;
-      const postId = postUrl.match(/\/discuss\/(\d+)$/u)?.[1];
+      const postId = postUrl.match(/\/(?:discuss\/(\d+)|feed\/main\/detail\/([a-z0-9]+))$/iu)?.[1]
+        ?? postUrl.match(/\/feed\/main\/detail\/([a-z0-9]+)$/iu)?.[1];
       await this.assertSiteAccess(entry.accountId);
       this.transport.assertAvailable(entry.browser);
       const requestId = randomUUID();

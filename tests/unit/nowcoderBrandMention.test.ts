@@ -10,6 +10,9 @@ describe('Nowcoder brand accounting', () => {
     expect(hasBrandDisclosure('我维护的 Agent Journey 中有示例')).toBe(true);
     expect(hasBrandDisclosure('我整理的 agent-journey.cn 里有拆解')).toBe(true);
     expect(hasBrandDisclosure('我在自己维护的agent-journey.cn里把这道不太好懂的题拆开了')).toBe(true);
+    expect(hasBrandDisclosure('我搭的 agent-journey.cn 里有对照拆解')).toBe(true);
+    expect(hasBrandDisclosure('自己搭的agent-journey.cn里把三类项目拆好了')).toBe(true);
+    expect(hasBrandDisclosure('不是我搭的 agent-journey.cn')).toBe(false);
     expect(hasBrandDisclosure('别人推荐 Agent Journey')).toBe(false);
     expect(hasBrandDisclosure('我没有维护 Agent Journey')).toBe(false);
     expect(hasBrandDisclosure('这不是我整理的 agent-journey.cn')).toBe(false);

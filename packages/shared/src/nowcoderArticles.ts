@@ -4,6 +4,10 @@ import { nowcoderOperationDiagnosticsSchema } from './nowcoderConversation.js';
 export const NOWCODER_ARTICLE_CAPABILITY = 'nowcoder-article-publishing-v1';
 export const COLLECTOR_CHANNEL_CLAIM_CAPABILITY = 'collector-channel-claim-v1';
 export const NOWCODER_ARTICLE_EDITOR_URL = 'https://www.nowcoder.com/creation/write/article';
+export const NOWCODER_DYNAMIC_EDITOR_URL = 'https://www.nowcoder.com/creation/write/dynamic';
+export const articleFormatSchema = z.enum(['article', 'dynamic']);
+export type ArticleFormat = z.infer<typeof articleFormatSchema>;
+export const nowcoderEditorUrl = (format?: ArticleFormat): string => format === 'dynamic' ? NOWCODER_DYNAMIC_EDITOR_URL : NOWCODER_ARTICLE_EDITOR_URL;
 export const browserFamilySchema = z.enum(['chrome', 'edge']);
 export type BrowserFamily = z.infer<typeof browserFamilySchema>;
 export const connectionRoleSchema = z.enum(['collector', 'articles']);
@@ -21,6 +25,7 @@ const title = z.string().trim().min(1).max(100).refine(value => [...value].lengt
 const body = z.string().trim().min(2).max(24_000);
 const provenance = z.enum(['compiled', 'personal']);
 const content = { title, body, browser: browserFamilySchema, accountId: nowcoderAccountIdSchema, provenance,
+  format: articleFormatSchema.optional(),
   sourceUrls: z.array(z.string().url().max(4096).refine(value => new URL(value).protocol === 'https:')).max(30) };
 export const articleDraftContentSchema = z.object(content).strict();
 export const articleDraftSchema = z.object({ schemaVersion: z.literal(1), id: articleIdSchema, revision: z.number().int().positive(), ...content }).strict();
@@ -29,7 +34,7 @@ export const articleImportSchema = z.object({ schemaVersion: z.literal(1), id: a
 export const articleInspectTabSchema = z.enum(['动态', '帖子', '专栏', '草稿箱', '全部', '已发布', '审核中', '仅自己可见']);
 export const articleActionSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('account'), expectedAccountId: nowcoderAccountIdSchema.optional() }).strict(),
-  z.object({ kind: z.literal('article-publish'), title, body, expectedAccountId: nowcoderAccountIdSchema, provenance }).strict(),
+  z.object({ kind: z.literal('article-publish'), title, body, expectedAccountId: nowcoderAccountIdSchema, provenance, format: articleFormatSchema.optional() }).strict(),
   z.object({ kind: z.literal('article-verify'), title, body, expectedAccountId: nowcoderAccountIdSchema, postUrl: articlePostUrlSchema.optional() }).strict(),
   z.object({ kind: z.literal('article-delete'), postUrl: articlePostUrlSchema, expectedAccountId: nowcoderAccountIdSchema }).strict(),
   z.object({ kind: z.literal('article-inspect'), url: articleInspectUrlSchema, expectedAccountId: nowcoderAccountIdSchema, clickTabs: z.array(articleInspectTabSchema).max(3).optional() }).strict(),

@@ -34,7 +34,7 @@ Keep files under an ignored `_inbox/_reports/...` directory outside the public c
 - **共用写作内核（唯一准绳）**：面经与求职帖的多风格轮换、标题范式、热帖技巧持续吸收和极简 `agent-journey.cn` 引出规范统一维护在跨平台共用 Skill [interview-ops-writing](../../interview-ops-writing/SKILL.md)（及其 [style-library.md](../../interview-ops-writing/references/style-library.md) 与 [hot-post-learnings.md](../../interview-ops-writing/references/hot-post-learnings.md)），牛客与小红书同步遵循，**不再强求前 200 字出现「整理/备考/题单/模拟/练习」读后感开场，不再把单场面经硬砍为 5–7 题，严禁写「原帖发布于…」「以下为原记录…」搬运元信息**。
 - **标题**：单场面经只写公司、岗位、轮次（如 `腾讯后台开发一面`、`美团AI应用开发面经`），不加「整理版/备考题单/复盘」后缀；跨场专题真题清单像牛友随手起的笔记名（如 `RAG混合检索高频面试题`、`Agent上下文管理常考题`）；晚间短帖用直白疑问（如 `短链项目还留不留`、`AI写的项目就没含金量了吗`）。**严禁自媒体/AI 逗号腔标题**（如 `XX这块，专抠这几个坑`、`最近几场都在问这几个坑`、`大厂一面一般怎么深挖`、`避坑/必看/干货/速看/收藏/统计/汇总`）。
 - **排版**：每个模块标题后、每一道编号题之间都必须空一行独立成段（`\n\n`，`formatArticleBody` 自动兜底），中英文数字间不刻意加盘古空格，不用「」引号与 Markdown 符号；文末单独一行附 2–3 个精准话题标签（如 `#面经# #Agent面经#`）。
-- **多风格轮换**：上午面经在「零开场 + 分模块 + 完整原题（8–18 题）」「一句话亮点/感触切入 + 完整原题」「跨场专题真题清单」间轮换；晚间向「具体处境二选一站队短帖（50% `ask`）」倾斜。仍严守不编造个人面试经历、不捏造数字的底线。
+- **多风格轮换与双轨形态（2027-01-02 确认）**：上午面经在「零开场 + 分模块 + 完整原题（8–18 题）」「一句话亮点/感触切入 + 完整原题」「跨场专题真题清单」间轮换，连同央国企笔试与晚间 `list` 题单继续走**文章/帖子**（`format: 'article'`, `/creation/write/article`）；晚间「具体处境二选一站队短帖（50% `ask`）」与短观点（`view`）走**动态**（`format: 'dynamic'`, `/creation/write/dynamic` → `/feed/main/detail/`）吃信息流曝光。仍严守不编造个人面试经历、不捏造数字的底线。
 - **极简泛化的 `agent-journey.cn` 引出**：遵循单账号近 7 天 ~7–10% 实际占比（Bridge 11% 硬上限）且不连发；上午帖与晚间题单帖（`list`）轮到引流回合时，只守 3 条硬边界（恰好 1 次裸域名 `agent-journey.cn` + 同分句如实说明自己维护/整理 + 同句无导流词），按当篇最顺的方式从篇幅溢出 / 个人归档 / 数据溯源 / 单题卡点补充中任选一种，不卡死固定句式或位置；晚间短帖（`ask`/`view`）保持 0 链。
 
 Content example (adapt the specific questions and site use to verified sources):

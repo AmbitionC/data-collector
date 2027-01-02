@@ -1,5 +1,5 @@
 import {
-  NOWCODER_ARTICLE_EDITOR_URL, articleActionSchema, articlePageResultSchema, articlePostUrlSchema,
+  nowcoderEditorUrl, articleActionSchema, articlePageResultSchema, articlePostUrlSchema,
   type ArticleAction, type ArticlePageAction, type ArticlePageResult, type ArticleResult, type NowcoderAccountIdentity, type NowcoderOperationDiagnostics,
 } from '@data-collector/shared';
 
@@ -233,7 +233,7 @@ export class NowcoderArticlesRunner {
         return await preserve(attention('ARTICLE_RESULT_INVALID', '删除页面未返回预期结果，请核验'), deleteTabId);
       }
       const duplicate = await duplicatePreflight(accountId, identity); if (duplicate) return duplicate;
-      editorId = await create(NOWCODER_ARTICLE_EDITOR_URL);
+      editorId = await create(nowcoderEditorUrl(action.format));
       const prepared = await execute(editorId, { ...action, kind: 'article-prepare' });
       if (prepared.kind === 'attention') return await preserve(prepared, editorId);
       if (prepared.kind !== 'article-prepared') return await preserve(attention('ARTICLE_PREPARATION_INVALID', '编辑器未完成只读发送前准备，未点击发布'), editorId);

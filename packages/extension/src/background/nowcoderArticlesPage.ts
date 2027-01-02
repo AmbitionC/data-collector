@@ -353,8 +353,8 @@ export async function runNowcoderArticlePage(action: ArticlePageAction): Promise
       return { kind: 'article-delete-clicked', postUrl: expectedUrl, diagnostics };
     }
 
-    const editorUrl = 'https://www.nowcoder.com/creation/write/article';
-    if (canonical(location.href) !== editorUrl) return attention('SOURCE_MISMATCH', '当前页不是牛客文章编辑器，未写入或发送');
+    const editorUrl = action.format === 'dynamic' ? 'https://www.nowcoder.com/creation/write/dynamic' : 'https://www.nowcoder.com/creation/write/article';
+    if (canonical(location.href) !== editorUrl) return attention('SOURCE_MISMATCH', action.format === 'dynamic' ? '当前页不是牛客动态编辑器，未写入或发送' : '当前页不是牛客文章编辑器，未写入或发送');
     // The editor hides its site account dropdown. Its scoped rendered account
     // corroborates the runner's freshly loaded owner-profile proof; public
     // article author links must never be used here as login evidence.

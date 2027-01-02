@@ -21,6 +21,7 @@ const normalized = (value: string) => value.replace(/[\u200b-\u200d\ufeff]/gu, '
 const stripTrailingTags = (value: string) => value.replace(/(?:\s+#[^#\s]{1,24}#)+$/u, '').trim();
 export const articleContentHash = (draft: z.infer<typeof articleDraftContentSchema>): string => createHash('sha256').update(JSON.stringify(articleDraftContentSchema.parse({
   title: draft.title, body: draft.body, browser: draft.browser, accountId: draft.accountId, provenance: draft.provenance, sourceUrls: draft.sourceUrls,
+  ...(draft.format === 'dynamic' ? { format: 'dynamic' as const } : {}),
 }))).digest('hex');
 const bodyMatches = (a: string, b: string): boolean => {
   const x = normalized(a), y = normalized(b);
@@ -74,7 +75,7 @@ export class NowcoderArticlesStore {
     const input = articleImportSchema.parse(raw);
     return this.serialize(async () => {
       if (input.id === undefined && input.revision !== undefined) throw new HttpError(400, 'ARTICLE_IMPORT_INVALID', '新文章不接受修订号');
-      const content = articleDraftContentSchema.parse({ title: input.title, body: input.body, browser: input.browser, accountId: input.accountId, provenance: input.provenance, sourceUrls: input.sourceUrls });
+      const content = articleDraftContentSchema.parse({ title: input.title, body: input.body, browser: input.browser, accountId: input.accountId, provenance: input.provenance, sourceUrls: input.sourceUrls, ...(input.format === 'dynamic' ? { format: 'dynamic' as const } : {}) });
       const now = this.timestamp();
       if (input.id) {
         const entry = await this.get(input.id); if (!entry) throw new HttpError(404, 'ARTICLE_NOT_FOUND', '文章记录不存在');

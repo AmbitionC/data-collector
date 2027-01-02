@@ -266,4 +266,17 @@ describe('Nowcoder article owned-tab runner', () => {
     const verified = await new NowcoderArticlesRunner(tabsWithFallback).run({ kind: 'article-verify', title: action.title, body: action.body, expectedAccountId: '544222414' });
     expect(verified).toMatchObject({ kind: 'article-verified', identity, receipt });
   });
+  it('opens the dynamic composer and verifies /feed/main/detail receipt when format is dynamic', async () => {
+    const dynamicEditor = 'https://www.nowcoder.com/creation/write/dynamic';
+    const dynamicDetail = 'https://www.nowcoder.com/feed/main/detail/297fc651e816433e96f5a161ab6f8cd2';
+    const dynamicReceipt = { ...receipt, url: dynamicDetail };
+    const h = harness((_url, request, id) => {
+      if (request.kind === 'account') return { kind: 'account', identity };
+      if (request.kind === 'article-publish') { h.pages.set(id, dynamicDetail); return { kind: 'article-clicked', diagnostics: clicked }; }
+      return { kind: 'article-published', receipt: dynamicReceipt };
+    });
+    const published = await new NowcoderArticlesRunner(h.tabs).run({ ...action, format: 'dynamic' });
+    expect(published).toMatchObject({ kind: 'article-published', receipt: dynamicReceipt });
+    expect(h.created).toContain(dynamicEditor);
+  });
 });

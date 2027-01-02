@@ -4,6 +4,7 @@ import { atomicWriteText } from '../library/writer.js';
 import type { NowcoderArticle } from './store.js';
 
 const DETAIL_DISCUSS = 'https://gw-c.nowcoder.com/api/sparta/detail/content-data/detail/';
+const DETAIL_MOMENT = 'https://gw-c.nowcoder.com/api/sparta/detail/moment-data/detail/';
 const DAY_MS = 86_400_000;
 
 export interface PruneOptions {
@@ -40,11 +41,12 @@ export interface PruneReport {
 }
 
 export async function defaultFetchDetail(postId: string): Promise<{ exists: boolean; views: number; likes: number; comments: number }> {
-  const response = await fetch(`${DETAIL_DISCUSS}${postId}`, { signal: AbortSignal.timeout(8_000) });
+  const base = /^\d+$/u.test(postId) ? DETAIL_DISCUSS : DETAIL_MOMENT;
+  const response = await fetch(`${base}${postId}`, { signal: AbortSignal.timeout(8_000) });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  const payload = await response.json() as { data?: { title?: string | null; frequencyData?: { viewCnt?: number; likeCnt?: number; totalCommentCnt?: number } | null } | null };
+  const payload = await response.json() as { data?: { title?: string | null; content?: string | null; frequencyData?: { viewCnt?: number; likeCnt?: number; totalCommentCnt?: number } | null } | null };
   const data = payload.data;
-  if (!data || (!data.title && !data.frequencyData)) return { exists: false, views: 0, likes: 0, comments: 0 };
+  if (!data || (!data.title && !data.content && !data.frequencyData)) return { exists: false, views: 0, likes: 0, comments: 0 };
   const f = data.frequencyData ?? {};
   return { exists: true, views: Number(f.viewCnt ?? 0), likes: Number(f.likeCnt ?? 0), comments: Number(f.totalCommentCnt ?? 0) };
 }
@@ -69,9 +71,10 @@ export async function auditPruneCandidates(options: PruneOptions): Promise<Prune
   for (const file of files) {
     const entry = await readFile(join(dir, file), 'utf8').then(raw => JSON.parse(raw) as NowcoderArticle, () => undefined);
     const url = entry?.receipt?.url;
-    const match = url?.match(/\/discuss\/(\d+)$/u);
-    if (!entry || entry.status !== 'published' || entry.prunedAt || !url || !match) continue;
-    published.push({ file, entry, url, postId: match[1]! });
+    const match = url?.match(/\/(?:discuss\/(\d+)|feed\/main\/detail\/([a-z0-9]+))$/iu);
+    const postId = match?.[1] ?? match?.[2];
+    if (!entry || entry.status !== 'published' || entry.prunedAt || !url || !postId) continue;
+    published.push({ file, entry, url, postId });
   }
 
   const alive: PruneCandidate[] = [];

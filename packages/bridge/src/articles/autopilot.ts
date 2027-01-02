@@ -443,8 +443,10 @@ async function dataArticle(state: ArticleState, deps: ArticleDeps, ctx: { live: 
   const allowed = { ...bundle, numbers: new Set([...bundle.numbers, ...[...interviews, ...questions].flatMap(line => line.match(/\d+(?:\.\d+)?%?/gu) ?? [])]) };
   const { generated, reason } = await draft(deps, prompt, guide, budget, article => dataRejection(article, allowed, { form, recent: recentPosts, domain: dataDomain })), article = generated?.value;
   if (reason || !generated || !article) return { outcome: 'no_article', form, skipped: [{ url: 'data-post', reason: reason ?? 'no-draft', ...(ctx.live || !article ? {} : { excerpt: article.body.slice(0, 400) }) }] };
-  const sent = await publishDraft(state, deps, ctx, article, generated.usage, [], { provenance: 'personal', source: 'https://www.agent-journey.cn/interview', onSent: () => { state.dataTitles = [...(state.dataTitles ?? []), article.title].slice(-20); remember(state, 'data', article, form); } });
-  return { ...sent, form };
+  // 2027-01-02 owner: dual-track publishing — evening short interactive posts (`ask` / `view`) go to Nowcoder 动态 (`format: 'dynamic'`) for higher feed exposure; structured question lists (`list`) stay on 帖子/文章 (`format: 'article'`).
+  const format: 'article' | 'dynamic' = form === 'ask' || form === 'view' ? 'dynamic' : 'article';
+  const sent = await publishDraft(state, deps, ctx, article, generated.usage, [], { provenance: 'personal', source: 'https://www.agent-journey.cn/interview', format, onSent: () => { state.dataTitles = [...(state.dataTitles ?? []), article.title].slice(-20); remember(state, 'data', article, form); } });
+  return { ...sent, form, format };
 }
 
 export function dataRejection(article: GeneratedArticle, bundle: DataBundle, options: { form?: DataForm; recent?: RecentPost[]; domain?: boolean } = {}): string | undefined {
@@ -573,10 +575,10 @@ export const siteSoe: NonNullable<ArticleDeps['soe']> = {
 
 /** Import, preview against the posting account, then one send per slot; shared by both article kinds. */
 async function publishDraft(state: ArticleState, deps: ArticleDeps, ctx: { live: boolean; save(state: ArticleState): Promise<void>; slot: ReturnType<typeof currentSlot> }, article: GeneratedArticle, usage: unknown,
-  skipped: Array<{ url: string; reason: string }>, how: { provenance: 'compiled' | 'personal'; source: string; onSent(): void }): Promise<Record<string, unknown>> {
+  skipped: Array<{ url: string; reason: string }>, how: { provenance: 'compiled' | 'personal'; source: string; format?: 'article' | 'dynamic'; onSent(): void }): Promise<Record<string, unknown>> {
   const { live, save, slot } = ctx;
   const { browser, accountId } = ARTICLE_POLICY;
-  const saved = (await deps.api('', 'POST', { schemaVersion: 1, title: article.title, body: article.body, browser, accountId, provenance: how.provenance, sourceUrls: [how.source] })).entry;
+  const saved = (await deps.api('', 'POST', { schemaVersion: 1, title: article.title, body: article.body, browser, accountId, provenance: how.provenance, ...(how.format === 'dynamic' ? { format: 'dynamic' } : {}), sourceUrls: [how.source] })).entry;
   const preview = await deps.api(`/${saved.id}/preview`, 'POST', {}), entry = preview.entry ?? (await deps.api(`/${saved.id}`)).entry;
   if (entry.preview?.identity?.userId !== accountId) return { outcome: 'needs_user', detail: 'account-mismatch', articleId: saved.id };
   if (!live) return { outcome: 'dry_run_draft', articleId: saved.id, title: article.title, body: article.body, source: how.source, usage, skipped };

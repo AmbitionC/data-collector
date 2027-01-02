@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { operationIdSchema, operationSourceUrlSchema } from './nowcoderOperations.js';
-import { articleIdSchema, browserFamilySchema, nowcoderAccountIdSchema, NOWCODER_ARTICLE_EDITOR_URL } from './nowcoderArticles.js';
+import { articleIdSchema, browserFamilySchema, nowcoderAccountIdSchema, NOWCODER_ARTICLE_EDITOR_URL, NOWCODER_DYNAMIC_EDITOR_URL } from './nowcoderArticles.js';
 
 export const nowcoderPublishingPolicySchema = z.object({
   minIntervalMs: z.number().int().min(1).max(3_600_000),
@@ -9,7 +9,7 @@ export const nowcoderPublishingPolicySchema = z.object({
 }).strict();
 export const DEFAULT_NOWCODER_PUBLISHING_POLICY = { minIntervalMs: 120_000, maxPerHour: 5, maxPer24Hours: 20 } as const;
 export type NowcoderPublishingPolicy = z.infer<typeof nowcoderPublishingPolicySchema>;
-export const publishingReferenceUrlSchema = z.union([operationSourceUrlSchema, z.literal(NOWCODER_ARTICLE_EDITOR_URL),
+export const publishingReferenceUrlSchema = z.union([operationSourceUrlSchema, z.literal(NOWCODER_ARTICLE_EDITOR_URL), z.literal(NOWCODER_DYNAMIC_EDITOR_URL),
   z.string().regex(/^https:\/\/www\.nowcoder\.com\/users\/\d{1,20}$/u)]);
 export const nowcoderVerificationPauseSchema = z.object({
   id: z.string().uuid(), detectedAt: z.iso.datetime(), sourceUrl: publishingReferenceUrlSchema,

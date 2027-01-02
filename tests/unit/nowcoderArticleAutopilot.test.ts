@@ -129,12 +129,16 @@ describe('data posts', () => {
     expect(dataRejection({ ...ok, title: '243 篇面经统计告诉你' }, bundle)).toBe('title');
     expect(dataRejection({ ...ok, title: '这个标题写得特别特别长长长长长长长长长长长长长长长长长长长长长' }, bundle)).toBe('title');
   });
-  it('writes a data post in the evening slot', async () => {
-    const PM = Date.parse('2026-11-07T10:40:00.000Z'), prompts: string[] = [];
-    const { deps, calls } = harness(); deps.now = () => PM; deps.dataBundle = async () => bundle; deps.generate = async prompt => { prompts.push(prompt); return { value: ok }; };
-    expect((await run(initialArticleState(), deps)).outcome).toBe('published');
+  it('writes a data post in the evening slot and routes ask/view to dynamic format', async () => {
+    const PM = Date.parse('2026-11-07T10:40:00.000Z'), prompts: string[] = [], payloads: unknown[] = [];
+    const { deps, calls } = harness(), origApi = deps.api;
+    deps.now = () => PM; deps.dataBundle = async () => bundle; deps.generate = async prompt => { prompts.push(prompt); return { value: ok }; };
+    deps.api = async (path, method, body) => { if (path === '' && method === 'POST') payloads.push(body); return origApi(path, method, body); };
+    const res = await run(initialArticleState(), deps);
+    expect(res).toMatchObject({ outcome: 'published', form: 'ask', format: 'dynamic' });
     expect(prompts[0]).toContain('<stats>');
     expect(calls.find(([p, m]) => p === '' && m === 'POST')).toBeTruthy();
+    expect(payloads[0]).toMatchObject({ format: 'dynamic' });
   });
 });
 
