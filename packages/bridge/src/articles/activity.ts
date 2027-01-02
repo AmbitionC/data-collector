@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { articleInspectUrlSchema, articlePublishSchema, browserFamilySchema, nowcoderAccountIdSchema, nowcoderVerificationResumeSchema,
+import { articleInspectTabSchema, articleInspectUrlSchema, articlePublishSchema, browserFamilySchema, nowcoderAccountIdSchema, nowcoderVerificationResumeSchema,
   publishingReferenceUrlSchema, NOWCODER_ARTICLE_EDITOR_URL, type ArticleAction, type ArticleResult, type BrowserFamily, verificationBlocks } from '@data-collector/shared';
 import { HttpError } from '../server/http.js';
 import type { NowcoderPublishingControl } from '../operations/publishingControl.js';
@@ -48,14 +48,15 @@ export class NowcoderArticlesActivity {
     const browser = browserFamilySchema.parse(browserRaw), accountId = nowcoderAccountIdSchema.parse(accountRaw);
     this.active++; try { return await this.probe(browser, accountId); } finally { this.active--; }
   }
-  async inspect(browserRaw: BrowserFamily, accountRaw: string, urlRaw: string): Promise<ArticleResult> {
+  async inspect(browserRaw: BrowserFamily, accountRaw: string, urlRaw: string, clickTabsRaw?: string[]): Promise<ArticleResult> {
     const browser = browserFamilySchema.parse(browserRaw), accountId = nowcoderAccountIdSchema.parse(accountRaw), url = articleInspectUrlSchema.parse(urlRaw);
+    const clickTabs = clickTabsRaw?.length ? z.array(articleInspectTabSchema).max(3).parse(clickTabsRaw) : undefined;
     this.active++;
     try {
       await this.assertSiteAccess(accountId);
       this.transport.assertAvailable(browser);
       const requestId = randomUUID();
-      const result = await this.transport.execute({ kind: 'article-inspect', url, expectedAccountId: accountId }, requestId, browser);
+      const result = await this.transport.execute({ kind: 'article-inspect', url, expectedAccountId: accountId, ...(clickTabs ? { clickTabs } : {}) }, requestId, browser);
       await this.observe(result, requestId, browser, accountId);
       return result;
     } finally { this.active--; }

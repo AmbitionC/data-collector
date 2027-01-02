@@ -15,6 +15,7 @@ export async function runArticlesCli(args: string[], credentials: { baseUrl: str
     prune: [] };
   const optionalFlags: Record<string, string[]> = {
     prune: ['--min-age-days', '--max-views', '--max-likes', '--max-comments', '--limit'],
+    inspect: ['--tabs'],
   };
   if (!action || !options[action]) throw new Error('用法：nowcoder articles <list|runtime|limits|draft|account|inspect|preview|publish|verify|autopilot|prune>');
   for (let i = 3; i < args.length; i++) {
@@ -100,7 +101,10 @@ export async function runArticlesCli(args: string[], credentials: { baseUrl: str
     result = await request(`/${id}/publish`, 'POST', articlePublishSchema.parse({ revision, contentHash: saved.entry.contentHash, key, browser, accountId, send: true }));
   } else if (action === 'preview') result = await request(`/${id}/preview`, 'POST', {});
   else if (action === 'account') result = await request('/account', 'POST', { browser, accountId });
-  else if (action === 'inspect') result = await request('/inspect', 'POST', { browser, accountId, url: articleInspectUrlSchema.parse(values.get('--url')) });
+  else if (action === 'inspect') {
+    const tabs = values.get('--tabs')?.split(',').map(s => s.trim()).filter(Boolean);
+    result = await request('/inspect', 'POST', { browser, accountId, url: articleInspectUrlSchema.parse(values.get('--url')), ...(tabs?.length ? { clickTabs: tabs } : {}) });
+  }
   else if (action === 'verify') result = await request(`/${id}/verify`, 'POST', { key });
   else result = await request(action === 'list' ? '' : `/${action}`);
   io.stdout(`${JSON.stringify(result)}\n`);

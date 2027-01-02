@@ -112,6 +112,24 @@ export async function runNowcoderArticlePage(action: ArticlePageAction): Promise
       };
       const blocked = await waitFor(() => settled(), 6000);
       if (blocked) return blocked;
+      for (const tabLabel of action.clickTabs ?? []) {
+        const candidates = [...document.querySelectorAll<HTMLElement>('a,button,[role="tab"],li,span,div')]
+          .filter(node => visible(node) && node.childElementCount <= 2)
+          .filter(node => {
+            const label = text(node).replace(/\s+/gu, '');
+            return label === tabLabel || (tabLabel === '草稿箱' && /^草稿箱(?:\(\d+\))?$/u.test(label));
+          })
+          .sort((a, b) => a.childElementCount - b.childElementCount);
+        const target = candidates[0];
+        if (target) {
+          target.click();
+          previous = '';
+          stableAt = Date.now();
+          await pause(700);
+          const afterClickBlocked = await waitFor(() => settled(), 5000);
+          if (afterClickBlocked) return afterClickBlocked;
+        }
+      }
       const buttons = [...new Set([...document.querySelectorAll<HTMLElement>('button,[role="button"],.el-button')].filter(visible).map(node => {
         const label = text(node).replace(/\s+/gu, ' ').slice(0, 80);
         const disabled = node.getAttribute('aria-disabled') === 'true' || (node as HTMLButtonElement).disabled || node.classList.contains('is-disabled') || node.classList.contains('disabled');
