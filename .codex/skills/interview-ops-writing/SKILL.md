@@ -10,6 +10,7 @@ description: Agent Journey 跨平台共用（牛客 + 小红书）面经与求�
 - 多风格轮换与示例：[references/style-library.md](references/style-library.md)
 - 持续进化的热帖技巧库：[references/hot-post-learnings.md](references/hot-post-learnings.md)
 - 刷新热帖技巧快照脚本：[scripts/refresh-hot-learnings.mjs](scripts/refresh-hot-learnings.mjs)
+- 牛客双号运营复盘 Skill：[nowcoder-ops-review](../nowcoder-ops-review/SKILL.md)（每周日 21:00 自动拉取双号实盘数据与引流/AI 味巡检并沉淀回本 Skill）
 
 ## 一、核心原则（跨平台共用）
 
@@ -53,6 +54,6 @@ description: Agent Journey 跨平台共用（牛客 + 小红书）面经与求�
 | 维度 | 牛客网（`data-collector` 自动/半自动运营） | 小红书（`agent-journey-xhs-copywriting` / `xhs-interview`） |
 | --- | --- | --- |
 | **标题** | 单场面经简洁「公司+岗位+轮次」；专题/讨论帖 6–20 字像普通牛友随手起的名（如 `RAG混合检索高频面试题`、`Agent上下文管理常考题`、`短链项目还留不留`），严禁「XX这块，专抠这几个坑」「最近几场都在问这几个坑」「一般怎么深挖」这类自媒体逗号腔 | ≤20 字，允许一个来自原题真实追问/反差的强钩子 |
-| **形态** | 双号双轨分工：Chrome `544222414`（妙脆角猫）主攻求职/面经，上午长面经/专题合集与晚间题单（`list`）发**帖子/文章**（`creation/write/article` → `/discuss/`），晚间短互动帖（`ask`/`view`）发**动态**（`creation/write/dynamic` → `/feed/main/detail/`）；Edge `154061340`（小陈的小木屋）主攻 **AI/Agent 全栈开发与系统工程**（排除纯传统前端八股、不发面经搬运），午间（`12:00–13:30`）日更 1 篇在 `fullstack-note`（文章）与 `veteran-dynamic`（动态）间交替，极低频穿插 `build-log` 动态；文末均自然附 2–3 个精准话题词 | 封面图 + 3:4 卡片分页文案，正文 ≤2000 字，遵循视觉辨识度门禁 |
+| **形态** | 双号双轨分工：Chrome `544222414`（妙脆角猫）主攻求职/面经，上午长面经/专题合集与晚间题单（`list`）发**帖子/文章**（`creation/write/article` → `/discuss/`），晚间短互动帖（`ask`/`view`）发**动态**（`creation/write/dynamic` → `/feed/main/detail/`）；Edge `154061340`（小陈的小木屋）不写枯燥纯技术教程，午间（`12:00–13:30`）日更 1 条**动态**，在 `career-talk`（大厂职场/选组/全栈转型真话）与 `industry-outlook`（AI 行业前瞻与工程师格局判断）间交替，极低频穿插 `build-log` 独立开发随笔；文末均自然附 2–3 个精准话题词 | 封面图 + 3:4 卡片分页文案，正文 ≤2000 字，遵循视觉辨识度门禁 |
 | **引流** | 遵循单账号近 7 天 ~7–10% 实际占比（Bridge 11% 硬上限，避免冷启动或保守预留死锁）、不连发；上午帖和晚间题单帖（`list`）按预算带 1 次裸域名，晚间短帖（`ask`/`view`）0 链；双账号评论（Edge `154061340` + Chrome `544222414`）独立核算预算，在求助帖（含文字清晰≥50字的带图求助帖，只就文字回答）带 1 次裸域名（20–80 字，隔 ≥6h、≥4 条普通评） | 正文默认无站外硬链，仅在获准产品稿/评论承接按小红书规则轻提及 |
 | **主页维护** | 定期用 `nowcoder articles prune` 从**最早发布时间起**低频清理发布 ≥14 天且零互动低阅读旧帖，维持高质感主页人设 | 人工发布后按 T+3 复盘好坏反馈，沉淀回案例库 |

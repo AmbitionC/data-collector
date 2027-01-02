@@ -8,7 +8,7 @@ Use the plugin CLI for article actions. Browser UI is for explicit role setup, d
 
 In each browser's Data Collector sidepanel, select and save its connection role:
 
-- Edge account (`154061340` 小陈的小木屋): **采集与评论** (`collector`, default) — runs automated interview collection (`09/15/21`), participates in dual-account comments (yielding during its own noon post window), and publishes 1 daily AI/Agent 全栈 post at noon (`12:00–13:30 CST`, `nowcoder articles autopilot --account 154061340 --send`) over the idle Edge `collector` socket (`edge-article.execute`), completely separated from Chrome's interview recaps and excluding legacy pure `frontend-core`.
+- Edge account (`154061340` 小陈的小木屋): **采集与评论** (`collector`, default) — runs automated interview collection (`09/15/21`), participates in dual-account comments (yielding during its own noon post window), and publishes 1 daily **职场真话 / AI 行业前瞻** dynamic at noon (`12:00–13:30 CST`, `nowcoder articles autopilot --account 154061340 --send`, `format: 'dynamic'`) over the idle Edge `collector` socket (`edge-article.execute`), completely avoiding dry technical tutorials, pure frontend, and Chrome's interview recaps.
 - Chrome account (`544222414` 妙脆角猫正在思考中): **牛客发文** (`articles`) — runs daily interview/job-prep posts (`10:30/18:30`), weekly oldest-first low-view post cleanup, and participates in dual-account comments (yielding during its own AM/PM post windows).
 
 There is one connection per role. The articles connection does not replace the collector. Saving roles and reloads require all relevant work to be idle. Never rotate accounts to get around a limit or verification pause. Reuse each browser's existing login; do not export cookies.
