@@ -88,8 +88,10 @@ export class NowcoderArticlesRunner {
     };
     const receiptResult = async (result: ArticlePageResult, id: number, identity: NowcoderAccountIdentity, expectedUrl: string): Promise<ArticleResult> => {
       const receipt = result.kind === 'article-published' ? result.receipt : result.kind === 'article-verified' ? result.receipt : undefined;
+      const stripTrailingTags = (value: string) => value.replace(/(?:\s+#[^#\s]{1,24}#)+$/u, '').trim();
       if (action.kind === 'account' || action.kind === 'article-delete' || action.kind === 'article-inspect' || !receipt || !articlePostUrlSchema.safeParse(expectedUrl).success || receipt.url !== expectedUrl || receipt.accountId !== action.expectedAccountId
-        || normalized(receipt.title) !== normalized(action.title) || normalized(receipt.body) !== normalized(action.body)
+        || normalized(receipt.title) !== normalized(action.title)
+        || (normalized(receipt.body) !== normalized(action.body) && stripTrailingTags(normalized(receipt.body)) !== stripTrailingTags(normalized(action.body)))
         || (result.kind === 'article-verified' && !identityMatches(result.identity))
         || await sourceUrl(id) !== expectedUrl) return preserve(attention('ARTICLE_RECEIPT_MISMATCH', '未观察到与指定文章、全文和作者一致的回执，禁止自动重发'), id);
       const combined = diagnostics(result.diagnostics);

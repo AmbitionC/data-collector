@@ -202,44 +202,6 @@ const operationsRunner = new NowcoderOperationsRunner({
   },
 });
 connection.onOperations((action, dispatchedAt) => operationsRunner.run(action, dispatchedAt));
-const findNowcoderArticleCandidate = async (accountId: string, title: string, waitForIndex = false): Promise<string | undefined> => {
-  const norm = (value: string) => value.replace(/[\u200b-\u200d\ufeff]/gu, '').normalize('NFKC').replace(/\s+/gu, ' ').trim();
-  const target = norm(title);
-  if (!target) return undefined;
-  const attempts = waitForIndex ? 4 : 1;
-  for (let i = 0; i < attempts; i++) {
-    if (i > 0) await new Promise<void>(resolve => setTimeout(resolve, 2500));
-    try {
-      const response = await fetch('https://gw-c.nowcoder.com/api/sparta/pc/search', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ type: 'all', query: title, page: 1, tag: [], order: 'create', gioParams: {} }),
-        signal: AbortSignal.timeout(8000),
-      });
-      if (!response.ok) continue;
-      const json = await response.json() as { data?: { records?: Array<{ data?: { contentData?: Record<string, unknown>; momentData?: Record<string, unknown>; userBrief?: Record<string, unknown> } }> } };
-      const urls = new Set<string>();
-      for (const record of json.data?.records ?? []) {
-        const content = record.data?.contentData;
-        const moment = record.data?.momentData;
-        const item = content ?? moment;
-        if (!item) continue;
-        const uid = String(item.authorId ?? item.userId ?? record.data?.userBrief?.userId ?? '');
-        if (uid !== accountId) continue;
-        const itemTitle = norm(String(item.title ?? ''));
-        if (itemTitle !== target) continue;
-        if (content && /^\d+$/u.test(String(content.id ?? ''))) {
-          urls.add(`https://www.nowcoder.com/discuss/${String(content.id)}`);
-        } else if (moment && /^[a-z0-9]+$/iu.test(String(moment.uuid ?? ''))) {
-          urls.add(`https://www.nowcoder.com/feed/main/detail/${String(moment.uuid)}`);
-        }
-      }
-      if (urls.size === 1) return [...urls][0];
-      if (urls.size > 1) return undefined;
-    } catch { /* Read-only fallback stays best-effort and bounded. */ }
-  }
-  return undefined;
-};
 const articlesRunner = new NowcoderArticlesRunner({
   create: url => tabs.create({ url, active: false, purpose: 'nowcoder-operations' }),
   get: async id => { const tab = await chrome.tabs.get(id); return tab.url ? { url: tab.url } : {}; },
@@ -250,7 +212,6 @@ const articlesRunner = new NowcoderArticlesRunner({
     const results = await chrome.scripting.executeScript({ target: { tabId }, func: runNowcoderArticlePage, args: [action] });
     return results[0]?.result;
   },
-  findCandidate: findNowcoderArticleCandidate,
 });
 connection.setArticleHandler(action => articlesRunner.run(action));
 const outreachRunner = new InvestOutreachRunner({
