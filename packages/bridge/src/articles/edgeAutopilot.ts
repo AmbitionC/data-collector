@@ -56,6 +56,8 @@ export interface EdgeArticleState {
   used: string[];
   lastCategory: string | null;
   inflight: { key: string; id: string; slot: string; source?: string } | null;
+  /** Optional owner-approved draft ID to publish verbatim on the next live noon slot instead of generating a new draft. */
+  queuedDraft?: { id: string; form?: EdgePostForm } | null;
   recent: RecentPost[];
   forms: EdgePostForm[];
   notified: Record<string, string>;
@@ -365,6 +367,54 @@ export async function edgeArticleTick(
     }
     state.tries = { [slot!.id]: tries + 1 };
     state.retryAt = new Date(deps.now() + EDGE_ARTICLE_POLICY.retryMs).toISOString();
+    await save(state);
+  }
+
+  if (live && state.queuedDraft?.id) {
+    const queued = (await deps.api(`/${state.queuedDraft.id}`).catch(() => undefined))?.entry;
+    const usable = queued
+      && queued.status === 'draft'
+      && queued.browser === EDGE_ARTICLE_POLICY.browser
+      && queued.accountId === EDGE_ARTICLE_POLICY.accountId
+      && !(queued.publicationAttempts ?? []).some((a: { state: string }) => a.state !== 'rejected');
+    if (usable) {
+      const form: EdgePostForm = state.queuedDraft.form ?? 'career-talk';
+      const format: 'article' | 'dynamic' = queued.format === 'dynamic' ? 'dynamic' : 'article';
+      const preview = await deps.api(`/${queued.id}/preview`, 'POST', {});
+      const entry = preview.entry ?? queued;
+      if (entry.preview?.identity?.userId !== EDGE_ARTICLE_POLICY.accountId) {
+        return { outcome: 'needs_user', detail: 'account-mismatch', articleId: queued.id };
+      }
+      const key = `article-edge-${slot!.id.replaceAll('-', '')}`;
+      const latest = await deps.api(`/limits?accountId=${EDGE_ARTICLE_POLICY.accountId}`);
+      const queuedArticle: GeneratedArticle = { decision: 'write', title: queued.title, body: queued.body, notes: '' };
+      if (mentionsSite(queuedArticle) && latest.domainBudget?.allowNext !== true) {
+        return { outcome: 'no_article', detail: 'domain-share', form, format, articleId: queued.id };
+      }
+      const wait = latest.nextAllowedAt;
+      if (wait) await deps.sleep(Math.min(Math.max(Date.parse(wait) - deps.now() + 1000, 0), 180_000));
+      state.inflight = { key, id: queued.id, slot: slot!.id, source: (queued.sourceUrls ?? [])[0] };
+      state.queuedDraft = null;
+      rememberEdge(state, queuedArticle, form);
+      await save(state);
+      const sent = await deps.api(`/${queued.id}/publish`, 'POST', {
+        revision: entry.revision,
+        contentHash: entry.contentHash,
+        key,
+        browser: EDGE_ARTICLE_POLICY.browser,
+        accountId: EDGE_ARTICLE_POLICY.accountId,
+        send: true,
+      });
+      const stateName = sent.publication?.state ?? 'unknown';
+      const ok = stateName === 'published' && sent.publication?.evidence === 'observed';
+      state.inflight = null;
+      if (stateName === 'rejected') { await save(state); return { outcome: 'rejected', articleId: queued.id, detail: sent.publication?.message, form, format, queued: true }; }
+      state.slots[slot!.id] = { state: stateName, articleId: queued.id, form, format, ...(ok ? { url: sent.receipt?.url } : {}) };
+      await save(state);
+      if (!ok) await deps.notify(`小陈的小木屋发文结果待核验：${queued.id}`).catch(() => undefined);
+      return { outcome: ok ? 'published' : 'isolated_uncertain', articleId: queued.id, url: sent.receipt?.url, form, format, queued: true };
+    }
+    state.queuedDraft = null;
     await save(state);
   }
 

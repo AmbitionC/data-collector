@@ -142,4 +142,54 @@ describe('Edge workplace & AI industry outlook autopilot (154061340 小陈的小
     expect(second).toMatchObject({ outcome: 'published', form: 'industry-outlook', format: 'dynamic' });
     expect(savedBodies[1]).toMatchObject({ browser: 'edge', accountId: '154061340', provenance: 'personal', format: 'dynamic' });
   });
+
+  it('publishes an owner-approved queuedDraft verbatim on the next live noon slot without calling generate, then resumes rotation', async () => {
+    let generateCalls = 0;
+    const publishedIds: string[] = [];
+    const state = { ...initialEdgeArticleState(), queuedDraft: { id: 'article-6659bf748f5b', form: 'career-talk' as const } };
+    const deps: EdgeArticleDeps = {
+      now: () => Date.parse('2027-01-03T12:05:00+08:00'),
+      sleep: async () => undefined,
+      notify: async () => undefined,
+      online: async () => true,
+      promotionAllowed: true,
+      knowledgeCatalog: async () => [],
+      source: async () => '',
+      generate: async () => { generateCalls++; throw new Error('should not generate when queuedDraft is present'); },
+      api: async (path, method = 'GET') => {
+        if (path === '/runtime?browser=edge') return { connected: true, channel: 'collector', browserFamily: 'edge', active: false };
+        if (path === `/limits?accountId=${EDGE_ARTICLE_POLICY.accountId}`) return { verification: null, nextAllowedAt: null, domainBudget: { allowNext: true } };
+        if (path === '/article-6659bf748f5b' && method === 'GET') {
+          return {
+            entry: {
+              id: 'article-6659bf748f5b', revision: 1, contentHash: 'b'.repeat(64), status: 'draft',
+              title: '头两年真别拿大厂平台去换小厂AI岗', body: '正文内容\n\n第二段',
+              browser: 'edge', accountId: '154061340', format: 'dynamic', provenance: 'personal',
+              sourceUrls: ['https://www.agent-journey.cn/knowledge'], publicationAttempts: [],
+            },
+          };
+        }
+        if (path === '/article-6659bf748f5b/preview' && method === 'POST') {
+          return {
+            entry: {
+              id: 'article-6659bf748f5b', revision: 1, contentHash: 'b'.repeat(64),
+              preview: { identity: { userId: '154061340' } },
+            },
+          };
+        }
+        if (path === '/article-6659bf748f5b/publish' && method === 'POST') {
+          publishedIds.push('article-6659bf748f5b');
+          return { publication: { state: 'published', evidence: 'observed' }, receipt: { url: 'https://www.nowcoder.com/feed/main/detail/live123' } };
+        }
+        throw new Error(`unexpected ${method} ${path}`);
+      },
+    };
+    const res = await edgeArticleTick(state, deps, { live: true, save: async () => undefined });
+    expect(res).toMatchObject({ outcome: 'published', articleId: 'article-6659bf748f5b', form: 'career-talk', format: 'dynamic', queued: true });
+    expect(generateCalls).toBe(0);
+    expect(publishedIds).toEqual(['article-6659bf748f5b']);
+    expect(state.queuedDraft).toBeNull();
+    expect(state.forms).toEqual(['career-talk']);
+    expect(nextEdgeForm(state.forms, true)).toBe('industry-outlook');
+  });
 });
