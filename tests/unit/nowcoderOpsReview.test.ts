@@ -21,5 +21,11 @@ describe('nowcoder-ops-review script', () => {
     expect(md).toContain('牛客双账号运营复盘报告');
     expect(md).toContain('妙脆角猫正在思考中 (Chrome)');
     expect(md).toContain('小陈的小木屋 (Edge)');
+    // AI risk detector catches actual AI/bot accusations without false-positiving on normal AI job discussion.
+    expect(mod.AI_RISK_RE.test('还是有ai味')).toBe(true);
+    expect(mod.AI_RISK_RE.test('转人工')).toBe(true);
+    expect(mod.AI_RISK_RE.test('哪来的机器人')).toBe(true);
+    expect(mod.AI_RISK_RE.test('普通后端岗留短链，AI应用岗再上RAG')).toBe(false);
+    expect(mod.AI_RISK_RE.test('千万别靠通用 AI 临时瞎编数据')).toBe(false);
   });
 });
