@@ -115,7 +115,7 @@ export class NowcoderArticlesActivity {
       const result = await this.probe(entry.browser, entry.accountId, id);
       if (result.kind === 'attention') return { entry, attention: result };
       if (result.kind !== 'account') throw new HttpError(409, 'ARTICLE_RESULT_INVALID', '账号核验结果无效');
-      return { entry: await this.store.savePreview(id, result.identity), limits: await this.control.articleStatus() };
+      return { entry: await this.store.savePreview(id, result.identity), limits: await this.control.articleStatus(entry.accountId) };
     } finally { this.active--; }
   }
   async publish(id: string, raw: unknown): Promise<unknown> {

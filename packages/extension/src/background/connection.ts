@@ -1066,6 +1066,38 @@ export class BridgeConnection {
       if (isCurrent()) this.send('outreach.result', message.requestId, result);
       return;
     }
+    if (message.type === 'edge-article.execute') {
+      if (this.connectionRole !== 'collector' || this.dependencies.browserFamily !== 'edge' || !this.articleHandler) return;
+      const parsed = articleActionSchema.safeParse(message.payload);
+      if (!parsed.success) return;
+      const action = parsed.data, signature = JSON.stringify(action);
+      let cached = this.articleRequests.get(message.requestId);
+      if (cached && cached.signature !== signature) {
+        this.send('edge-article.result', message.requestId, { kind: 'attention', code: 'ARTICLE_REQUEST_CONFLICT', message: '发文请求编号已绑定其他内容，请先核验原记录', submission: action.kind === 'article-publish' || cached.kind === 'article-publish' ? 'uncertain' : 'not_attempted' });
+        return;
+      }
+      if (!cached) {
+        if (this.busy) {
+          this.send('edge-article.result', message.requestId, { kind: 'attention', code: 'COLLECTOR_BUSY', message: 'Edge 采集或评论任务正在运行，暂不发文', submission: 'not_attempted' });
+          return;
+        }
+        if (this.articleRequests.size >= 100) {
+          this.send('edge-article.result', message.requestId, { kind: 'attention', code: 'ARTICLE_REQUEST_LIMIT', message: '本次插件会话的发文记录已满，请先核验已有记录', submission: 'not_attempted' });
+          return;
+        }
+        this.activeArticles += 1;
+        const result = Promise.resolve().then(() => this.articleHandler!(action))
+          .then(rawResult => articleResultSchema.parse(rawResult))
+          .catch((): ArticleResult => ({ kind: 'attention', code: 'ARTICLE_FAILED', message: '发文插件操作失败，请核验原记录', submission: action.kind === 'article-publish' ? 'uncertain' : 'not_attempted' }))
+          .finally(() => { this.activeArticles -= 1; });
+        cached = { signature, kind: action.kind, result };
+        this.articleRequests.set(message.requestId, cached);
+      }
+      const result = await cached.result;
+      if (isCurrent()) this.send('edge-article.result', message.requestId, result);
+      return;
+    }
+
     if (message.type === 'article.execute') {
       if (this.connectionRole !== 'articles' || !this.articleHandler) return;
       const parsed = articleActionSchema.safeParse(message.payload);

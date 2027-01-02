@@ -3,6 +3,7 @@ import { isAbsolute, join } from 'node:path';
 import { z } from 'zod';
 import { loadConfig } from '../config.js';
 import { ARTICLE_POLICY, recordWatchdog, runArticleAutopilot } from './autopilot.js';
+import { EDGE_ARTICLE_POLICY, recordEdgeWatchdog, runEdgeArticleAutopilot } from './edgeAutopilot.js';
 import { auditPruneCandidates } from './prune.js';
 import { articleIdSchema, articleImportSchema, articleInspectUrlSchema, articlePublishSchema, browserFamilySchema, nowcoderAccountIdSchema } from '@data-collector/shared';
 
@@ -14,6 +15,9 @@ export async function runArticlesCli(args: string[], credentials: { baseUrl: str
     account: ['--browser', '--account'], inspect: ['--browser', '--account', '--url'], publish: ['--id', '--revision', '--key', '--browser', '--account'], verify: ['--id', '--key'], autopilot: [],
     prune: [] };
   const optionalFlags: Record<string, string[]> = {
+    runtime: ['--browser'],
+    limits: ['--account'],
+    autopilot: ['--account'],
     prune: ['--min-age-days', '--max-views', '--max-likes', '--max-comments', '--limit'],
     inspect: ['--tabs'],
   };
@@ -88,9 +92,17 @@ export async function runArticlesCli(args: string[], credentials: { baseUrl: str
   } else if (action === 'autopilot') {
     // Without --send this imports and previews one draft; it never reaches the publish endpoint.
     const configDir = loadConfig(values.has('--config') ? { configDir: values.get('--config')! } : {}).configDir;
-    const watchdog = setTimeout(() => { io.stdout(`${JSON.stringify({ outcome: 'technical_failure', detail: 'watchdog' })}\n`); void recordWatchdog(configDir, send).finally(() => process.exit(3)); }, ARTICLE_POLICY.watchdogMs); watchdog.unref();
-    result = await runArticleAutopilot({ configDir, live: send, api: request });
-    clearTimeout(watchdog);
+    if (accountId === EDGE_ARTICLE_POLICY.accountId) {
+      const watchdog = setTimeout(() => { io.stdout(`${JSON.stringify({ outcome: 'technical_failure', detail: 'watchdog' })}\n`); void recordEdgeWatchdog(configDir, send).finally(() => process.exit(3)); }, EDGE_ARTICLE_POLICY.watchdogMs); watchdog.unref();
+      result = await runEdgeArticleAutopilot({ configDir, live: send, api: request });
+      clearTimeout(watchdog);
+    } else if (!accountId || accountId === ARTICLE_POLICY.accountId) {
+      const watchdog = setTimeout(() => { io.stdout(`${JSON.stringify({ outcome: 'technical_failure', detail: 'watchdog' })}\n`); void recordWatchdog(configDir, send).finally(() => process.exit(3)); }, ARTICLE_POLICY.watchdogMs); watchdog.unref();
+      result = await runArticleAutopilot({ configDir, live: send, api: request });
+      clearTimeout(watchdog);
+    } else {
+      throw new Error(`未配置账号 ${accountId} 的自动发文策略`);
+    }
   } else if (action === 'draft') {
     const file = values.get('--file')!;
     if (!isAbsolute(file) || (await stat(file)).size > 128_000) throw new Error('草稿须为128KB以内的本机绝对路径JSON文件');
@@ -106,6 +118,8 @@ export async function runArticlesCli(args: string[], credentials: { baseUrl: str
     result = await request('/inspect', 'POST', { browser, accountId, url: articleInspectUrlSchema.parse(values.get('--url')), ...(tabs?.length ? { clickTabs: tabs } : {}) });
   }
   else if (action === 'verify') result = await request(`/${id}/verify`, 'POST', { key });
+  else if (action === 'runtime') result = await request(browser ? `/runtime?browser=${encodeURIComponent(browser)}` : '/runtime');
+  else if (action === 'limits') result = await request(accountId ? `/limits?accountId=${encodeURIComponent(accountId)}` : '/limits');
   else result = await request(action === 'list' ? '' : `/${action}`);
   io.stdout(`${JSON.stringify(result)}\n`);
   return result?.attention || result?.kind === 'attention' || (['publish', 'verify'].includes(action) && result?.publication?.state !== 'published') ? 1 : 0;

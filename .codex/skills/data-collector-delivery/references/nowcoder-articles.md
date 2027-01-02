@@ -8,8 +8,8 @@ Use the plugin CLI for article actions. Browser UI is for explicit role setup, d
 
 In each browser's Data Collector sidepanel, select and save its connection role:
 
-- Edge account (`154061340` 小陈的小木屋): **采集与评论** (`collector`, default) — runs automated interview collection + participates in dual-account comments.
-- Chrome account (`544222414` 妙脆角猫正在思考中): **牛客发文** (`articles`) — runs daily posts, weekly oldest-first low-view post cleanup, and participates in dual-account comments (yielding during its own AM/PM post windows).
+- Edge account (`154061340` 小陈的小木屋): **采集与评论** (`collector`, default) — runs automated interview collection (`09/15/21`), participates in dual-account comments (yielding during its own noon post window), and publishes 1 daily AI/Agent 全栈 post at noon (`12:00–13:30 CST`, `nowcoder articles autopilot --account 154061340 --send`) over the idle Edge `collector` socket (`edge-article.execute`), completely separated from Chrome's interview recaps and excluding legacy pure `frontend-core`.
+- Chrome account (`544222414` 妙脆角猫正在思考中): **牛客发文** (`articles`) — runs daily interview/job-prep posts (`10:30/18:30`), weekly oldest-first low-view post cleanup, and participates in dual-account comments (yielding during its own AM/PM post windows).
 
 There is one connection per role. The articles connection does not replace the collector. Saving roles and reloads require all relevant work to be idle. Never rotate accounts to get around a limit or verification pause. Reuse each browser's existing login; do not export cookies.
 
@@ -19,8 +19,11 @@ From `/Users/chenhao/code/data-collector`, use the built CLI:
 
 ```bash
 node packages/bridge/dist/cli.js nowcoder articles runtime
+node packages/bridge/dist/cli.js nowcoder articles runtime --browser edge
 node packages/bridge/dist/cli.js nowcoder articles account --browser chrome --account 123456789
+node packages/bridge/dist/cli.js nowcoder articles account --browser edge --account 154061340
 node packages/bridge/dist/cli.js nowcoder articles limits
+node packages/bridge/dist/cli.js nowcoder articles limits --account 154061340
 ```
 
 The account command opens the specified own profile and verifies an owner-only settings entry. Require `kind: account` and the intended userId/nickname. The runtime's browser family alone does not establish the website login. The numeric account ID above is an example; replace it with the intended account ID observed in the current task.

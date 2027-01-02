@@ -6,7 +6,7 @@ import { commentAccountsPath, commentRoutePath, readCommentAccounts, readComment
 import { NowcoderPublishingControl } from '../../packages/bridge/src/operations/publishingControl.js';
 import { NowcoderOperationsActivity } from '../../packages/bridge/src/operations/activity.js';
 import { initialState, leadBudgetClosed, pickCommentAccount } from '../../packages/bridge/src/operations/autopilot.js';
-import { postHoldUntil, readPostHold } from '../../packages/bridge/src/operations/postSpacing.js';
+import { postHoldUntil, readPostHold, readPostHoldForAccount } from '../../packages/bridge/src/operations/postSpacing.js';
 import { createTemporaryDirectoryTracker } from '../helpers/temp.js';
 
 const dirs = createTemporaryDirectoryTracker();
@@ -71,6 +71,20 @@ it('does not hold Edge comments around Chrome posts when comments.route.json bin
   expect(await readPostHold(root, duringSlot)).toBeNull();
   await writeFile(routeFile, JSON.stringify({ browser: 'chrome', accountId: '544222414', since: '2026-12-30T14:00:00.000Z' }));
   expect(await readPostHold(root, duringSlot)).not.toBeNull();
+});
+
+it('isolates Edge noon post hold (154061340) from Chrome post hold (544222414) per account', async () => {
+  const root = await dirs.create('edge-post-hold-');
+  await mkdir(join(root, 'nowcoder-autopilot'), { recursive: true });
+  await mkdir(join(root, 'nowcoder-articles'), { recursive: true });
+  await writeFile(join(root, 'nowcoder-autopilot', 'articles.json'), JSON.stringify({ slots: { '2027-01-03-am': { state: 'published' } } }));
+  // Before Edge state file exists, Edge does not hold.
+  const noonSlot = Date.parse('2027-01-03T12:05:00+08:00');
+  expect(await readPostHoldForAccount(root, '154061340', noonSlot)).toBeNull();
+  // Once Edge state file exists and noon slot is open, Edge yields at noon while Chrome stays unheld.
+  await writeFile(join(root, 'nowcoder-autopilot', 'articles-154061340.json'), JSON.stringify({ slots: {} }));
+  expect(await readPostHoldForAccount(root, '154061340', noonSlot)).not.toBeNull();
+  expect(await readPostHoldForAccount(root, '544222414', noonSlot)).toBeNull();
 });
 
 it('alternates dual comment accounts fairly, skips held Chrome post slots for Edge, and locks to active verification', async () => {

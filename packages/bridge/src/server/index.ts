@@ -758,7 +758,8 @@ export async function startBridge(options: StartBridgeOptions = {}): Promise<Bri
     return { socket: current.socket, capabilities: current.capabilities,
       ready: !closing && !updateCheckInFlight && !restartPending && current.connected && current.matches
         && !(hasActiveDirectedRun())
-        && !(current.socket === articleSocket && (articlesActivity.busy || articleTransport.busy || outreachBusy())) };
+        && !(current.socket === articleSocket && (articlesActivity.busy || articleTransport.busy || outreachBusy()))
+        && !(current.socket === extensionSocket && articleTransport.busyOn(extensionSocket)) };
   });
   const operationsActivity = new NowcoderOperationsActivity(operations, operationsTransport, options.fetch ?? fetch, publishingControl,
     (entry, expected, resume) => verifyCommentOwner(commentRuntime, async route => {
@@ -781,6 +782,14 @@ export async function startBridge(options: StartBridgeOptions = {}): Promise<Bri
     capabilities: articleSocket ? extensionRuntime.get(articleSocket)?.capabilities ?? [] : [],
     browserFamily: articleSocket ? extensionRuntime.get(articleSocket)?.browserFamily : undefined,
     runtimeId: articleSocket ? extensionRuntime.get(articleSocket)?.runtimeId : undefined,
+  }), undefined, () => ({
+    socket: extensionSocket,
+    ready: !closing && !updateCheckInFlight && !restartPending && extensionReady && extensionMatchesArtifact(extensionSocket)
+      && !hasActiveDirectedRun() && !operationsActivity.busy && !operationsWorkflow.busy
+      && !(planStore?.active().length ?? 0) && !jobs.list().some(job => ['queued', 'dispatched', 'collecting'].includes(job.status)),
+    capabilities: extensionSocket ? extensionRuntime.get(extensionSocket)?.capabilities ?? [] : [],
+    browserFamily: extensionSocket ? extensionRuntime.get(extensionSocket)?.browserFamily : undefined,
+    runtimeId: extensionSocket ? extensionRuntime.get(extensionSocket)?.runtimeId : undefined,
   }));
   const articlesActivity = new NowcoderArticlesActivity(articles, articleTransport, publishingControl);
   const outreachTransport = new OutreachTransport(() => ({
@@ -797,7 +806,19 @@ export async function startBridge(options: StartBridgeOptions = {}): Promise<Bri
     available: () => outreachTransport.isAvailable(),
   });
   const outreachBusy = (): boolean => outreach.busy || outreachTransport.busy;
-  const articleRuntime = () => {
+  const articleRuntime = (browser?: 'chrome' | 'edge') => {
+    if (browser === 'edge') {
+      const runtime = extensionSocket ? extensionRuntime.get(extensionSocket) : undefined;
+      return {
+        connected: extensionReady && extensionSocket?.readyState === WebSocket.OPEN && runtime?.browserFamily === 'edge',
+        channel: 'collector',
+        ...(runtime ? { ...runtime } : {}),
+        active: articlesActivity.busy || articleTransport.busyOn(extensionSocket) || hasActiveDirectedRun()
+          || operationsActivity.busy || operationsWorkflow.busy
+          || (planStore?.active().length ?? 0) > 0
+          || jobs.list().some(job => ['queued', 'dispatched', 'collecting'].includes(job.status)),
+      };
+    }
     const runtime = articleSocket ? extensionRuntime.get(articleSocket) : undefined;
     return { connected: articleReady && articleSocket?.readyState === WebSocket.OPEN, channel: 'articles',
       ...(runtime ? { ...runtime } : {}), active: articlesActivity.busy || articleTransport.busy };
@@ -1643,6 +1664,11 @@ export async function startBridge(options: StartBridgeOptions = {}): Promise<Bri
       operationsTransport.receive(socket, parsedEnvelope.requestId, parsedEnvelope.payload);
       return;
     }
+    if (parsedEnvelope.type === 'edge-article.result') {
+      articleTransport.receive(socket, parsedEnvelope.requestId, parsedEnvelope.payload);
+      setImmediate(maybeRestart);
+      return;
+    }
     if (parsedEnvelope.type === 'extension.hello') {
       const hello = extensionHelloPayloadSchema.parse(parsedEnvelope.payload);
       const sameRuntimeReconnect = hello.runtimeId !== undefined
@@ -2229,7 +2255,10 @@ export async function startBridge(options: StartBridgeOptions = {}): Promise<Bri
       if (request.method === 'GET') return sendJson(response, 200, { entries: (await articles.list()).map(({ body: _body, ...entry }) => entry) });
       if (request.method === 'POST') return sendJson(response, 200, { entry: await articles.import(articleImportSchema.parse(await readJson(request))) });
     }
-    if (requestUrl.pathname === '/v1/nowcoder/articles/runtime' && request.method === 'GET') return sendJson(response, 200, articleRuntime());
+    if (requestUrl.pathname === '/v1/nowcoder/articles/runtime' && request.method === 'GET') {
+      const browserParam = requestUrl.searchParams.get('browser');
+      return sendJson(response, 200, articleRuntime(browserParam ? browserFamilySchema.parse(browserParam) : undefined));
+    }
     if (requestUrl.pathname === '/v1/outreach' && request.method === 'GET') return sendJson(response, 200, await outreach.status());
     if (requestUrl.pathname === '/v1/outreach/run' && request.method === 'POST') {
       if (outreachBusy()) throw new HttpError(409, 'OUTREACH_BUSY', '引流发布正在执行');
@@ -2242,7 +2271,10 @@ export async function startBridge(options: StartBridgeOptions = {}): Promise<Bri
     if (requestUrl.pathname === '/v1/outreach/policy' && request.method === 'PUT') {
       return sendJson(response, 200, await outreach.configure(await readJson(request)));
     }
-    if (requestUrl.pathname === '/v1/nowcoder/articles/limits' && request.method === 'GET') return sendJson(response, 200, await publishingControl.articleStatus());
+    if (requestUrl.pathname === '/v1/nowcoder/articles/limits' && request.method === 'GET') {
+      const accountParam = requestUrl.searchParams.get('accountId');
+      return sendJson(response, 200, await publishingControl.articleStatus(accountParam ? nowcoderAccountIdSchema.parse(accountParam) : undefined));
+    }
     if (requestUrl.pathname === '/v1/nowcoder/articles/account' && request.method === 'POST') {
       const input = z.object({ browser: browserFamilySchema, accountId: nowcoderAccountIdSchema }).strict().parse(await readJson(request));
       return sendJson(response, 200, await articlesActivity.account(input.browser, input.accountId));
@@ -2673,6 +2705,7 @@ export async function startBridge(options: StartBridgeOptions = {}): Promise<Bri
       } else {
       if (extensionSocket && extensionSocket.readyState === WebSocket.OPEN) {
         operationsTransport.disconnect(extensionSocket);
+        articleTransport.disconnect(extensionSocket);
         extensionSocket.close(
           EXTENSION_REPLACED_CLOSE_CODE,
           EXTENSION_REPLACED_CLOSE_REASON,

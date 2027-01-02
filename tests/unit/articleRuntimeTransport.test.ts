@@ -79,4 +79,22 @@ describe('article runtime transport', () => {
       expect(bound.send).toHaveBeenCalledTimes(1);
     } finally { vi.useRealTimers(); }
   });
+
+  it('routes explicit edge article requests to the idle edge collector socket using edge-article.execute without altering chrome dispatch', async () => {
+    const chromeSocket = socket(), edgeSocket = socket();
+    const transport = new ArticleTransport(
+      () => ready(chromeSocket),
+      90_000,
+      () => ({ socket: edgeSocket, ready: true, capabilities: [], browserFamily: 'edge' as const, runtimeId: 'edge-rt' }),
+    );
+    const pending = transport.execute(action, 'edge-1', 'edge');
+    expect(transport.busyOn(edgeSocket)).toBe(true);
+    expect(transport.busyOn(chromeSocket)).toBe(false);
+    expect(chromeSocket.send).not.toHaveBeenCalled();
+    expect(JSON.parse(vi.mocked(edgeSocket.send).mock.calls[0]![0] as string)).toMatchObject({ type: 'edge-article.execute', requestId: 'edge-1', payload: action });
+    expect(transport.receive(chromeSocket, 'edge-1', result)).toBe(false);
+    expect(transport.receive(edgeSocket, 'edge-1', result)).toBe(true);
+    expect(await pending).toEqual(result);
+    expect(transport.busyOn(edgeSocket)).toBe(false);
+  });
 });
